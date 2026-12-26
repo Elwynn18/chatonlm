@@ -7,7 +7,11 @@
 // un numéro, parties (`workshop_parts`, `workshop_part`), spécification
 // (`workshop_spec`), ouverture du livrable (refusée avant la livraison),
 // réglages (dossier accepté seulement s'il vient du sélecteur), vérification
-// du modèle. Chaque
+// du modèle, liens et fichiers audio ou vidéo d'un projet (vérifiés à la
+// création comme le moteur : adresses http(s), 8 au plus, extension d'un
+// média, recherche documentée refusée web coupé), nature proposée d'un lien
+// (`workshop_link_kind`), sources lues (`workshop_sources` : pièces jointes
+// puis sources annoncées par `sourceReady`). Chaque
 // changement émet « workshop-event » (`WorkshopNotice`) à la tâche suivante,
 // comme le moteur après sa réponse.
 //
@@ -40,9 +44,16 @@ import type { WorkshopPlan } from "@/bindings/WorkshopPlan";
 import type { WorkshopQuestion } from "@/bindings/WorkshopQuestion";
 import type { WorkshopSettings } from "@/bindings/WorkshopSettings";
 import type { WorkshopSettingsPatch } from "@/bindings/WorkshopSettingsPatch";
+import type { WorkshopLink } from "@/bindings/WorkshopLink";
+import type { WorkshopSource } from "@/bindings/WorkshopSource";
+import type { WorkshopSourceKind } from "@/bindings/WorkshopSourceKind";
 import type { WorkshopSpec } from "@/bindings/WorkshopSpec";
 import {
+  fileNameOf,
+  isMediaPath,
   MAX_ATTACHMENTS,
+  MAX_LINKS,
+  MAX_MEDIA,
   MAX_TASK_CHARS,
   strategyAvailable,
   titleOf,
@@ -55,11 +66,43 @@ export const DEFAULT_DIR = "/home/user/Documents/ChatonLM";
 /** Heure du premier événement d'un projet semé (ms). */
 export const WORKSHOP_TIME = 1_700_000_000_000;
 
+/** Extensions audio et vidéo du moteur (`transcription::MEDIA_EXTENSIONS`). */
+export const MEDIA_EXTENSIONS = [
+  "mp3",
+  "m4a",
+  "aac",
+  "mp4",
+  "m4v",
+  "mov",
+  "mkv",
+  "webm",
+  "mka",
+  "ogg",
+  "oga",
+  "opus",
+  "flac",
+  "wav",
+  "aif",
+  "aiff",
+  "caf",
+];
+
+/** Sites de vidéos connus du moteur (`workshop::links`), en partie. */
+const VIDEO_SITES = ["youtube.com", "youtu.be", "vimeo.com"];
+
 /** Un projet du faux moteur. */
 export interface FakeProject {
   summary: ProjectSummary;
   task: string;
   attachments: string[];
+  /** Liens donnés à la création. */
+  links: WorkshopLink[];
+  /** Noms des fichiers audio ou vidéo joints. */
+  media: string[];
+  /** Chemins de ces fichiers (ce que le moteur garde). */
+  mediaPaths: string[];
+  /** Sources lues (hors pièces jointes), ajoutées par `sourceReady`. */
+  sources: WorkshopSource[];
   question: PendingQuestion | null;
   report: Report | null;
   events: WorkshopEvent[];
@@ -96,7 +139,7 @@ export interface FakeWorkshop {
   advance(id: number): Promise<boolean>;
   /**
    * Retient la prochaine réponse de `command` (workshop_get, workshop_events,
-   * workshop_parts, workshop_set_settings, workshop_pause) : ses données sont lues à l'appel, la réponse part quand
+   * workshop_parts, workshop_sources, workshop_set_settings, workshop_pause) : ses données sont lues à l'appel, la réponse part quand
    * la fonction rendue est appelée (une lecture partie avant un avis).
    */
   hold(command: string): () => void;
@@ -268,10 +311,42 @@ export const DEMO_REPORT: Report = {
   proofreadBlocks: 10,
   proofreadChanged: 3,
   proofreadRejected: 1,
+  sources: [],
+  quotesChecked: 0,
+  quotesFound: 0,
+  figuresChecked: 0,
+  figuresMissing: 0,
+  readByNotes: false,
+  sourcesFailed: [],
 };
 
 function invalid(message: string): AppError {
   return { kind: "invalid", message };
+}
+
+function badLink(url: string): AppError {
+  return invalid(
+    `${url}: this is not a web address (it must start with http:// or https://)`,
+  );
+}
+
+/** Nature proposée d'un lien, comme le moteur ; refus si ce n'est pas une
+ * adresse http(s). */
+function linkKind(text: string): WorkshopSourceKind {
+  let url: URL;
+  try {
+    url = new URL(text.trim());
+  } catch {
+    throw badLink(text);
+  }
+  if (!["http:", "https:"].includes(url.protocol) || /\s/u.test(text.trim())) {
+    throw badLink(text);
+  }
+  const host = url.hostname.replace(/^www\./u, "");
+  if (VIDEO_SITES.some((site) => host === site || host.endsWith(`.${site}`))) {
+    return "media";
+  }
+  return isMediaPath(url.pathname, MEDIA_EXTENSIONS) ? "media" : "page";
 }
 
 function notFound(): AppError {
@@ -338,6 +413,10 @@ export function fakeWorkshop(
         },
         task,
         attachments: [],
+        links: [],
+        media: [],
+        mediaPaths: [],
+        sources: [],
         question: null,
         report: null,
         events: [],
@@ -358,6 +437,12 @@ export function fakeWorkshop(
       const seq = project.events.length + 1;
       project.events.push({ seq, atMs: atMs ?? clock, kind });
       if (kind.type === "phaseStarted") project.summary.phase = kind.phase;
+      if (kind.type === "sourceReady") {
+        project.sources = [
+          ...project.sources.filter((source) => source.n !== kind.source.n),
+          kind.source,
+        ];
+      }
       await fake.notify({ projectId: id, lastSeq: seq });
     },
     async update(id, patch) {
@@ -604,6 +689,8 @@ export function fakeWorkshop(
       project: summaryOf(project),
       task: project.task,
       attachments: [...project.attachments],
+      links: [...project.links],
+      media: [...project.media],
       question: project.question,
       lastSeq: project.events.length,
       report: project.report,
@@ -645,6 +732,28 @@ export function fakeWorkshop(
     if (request.strategy && !strategyAvailable(request.strategy)) {
       throw invalid("This strategy isn't available yet");
     }
+    if (request.links.length > MAX_LINKS) {
+      throw invalid(`${MAX_LINKS} links at most`);
+    }
+    for (const link of request.links) {
+      if (link.kind === "file") throw badLink(link.url);
+      linkKind(link.url);
+    }
+    if (request.mediaPaths.length > MAX_MEDIA) {
+      throw invalid(`${MAX_MEDIA} audio or video files at most`);
+    }
+    for (const path of request.mediaPaths) {
+      if (!path.startsWith("/") || !isMediaPath(path, MEDIA_EXTENSIONS)) {
+        throw invalid(
+          `${fileNameOf(path)}: this audio or video file can't be used. Add it again`,
+        );
+      }
+    }
+    if (request.strategy === "research" && !fake.settings.web) {
+      throw invalid(
+        "Documented research needs the web: allow web search for projects in the settings",
+      );
+    }
     const checked = fake.modelCheck(request.model ?? "");
     if (checked.error) throw invalid("This model can't be used");
     const files = request.attachmentIds.map((id) => {
@@ -666,6 +775,9 @@ export function fakeWorkshop(
       folder: `${fake.settings.dir}/${name}`,
     });
     project.attachments = files.map((file) => file.filename);
+    project.links = request.links.map((link) => ({ ...link }));
+    project.mediaPaths = [...request.mediaPaths];
+    project.media = request.mediaPaths.map(fileNameOf);
     notifyLater({ projectId: project.summary.id, state: "queued" });
     return project.summary.id;
   });
@@ -750,6 +862,34 @@ export function fakeWorkshop(
     failure("workshop_open_file");
     if (!found(args).report) throw notFound();
     return null;
+  });
+
+  simulator.handle("workshop_link_kind", (args: Args) => {
+    failure("workshop_link_kind");
+    return linkKind(args.url as string);
+  });
+
+  simulator.handle("workshop_media_extensions", () => {
+    failure("workshop_media_extensions");
+    return [...MEDIA_EXTENSIONS];
+  });
+
+  simulator.handle("workshop_sources", (args: Args) => {
+    failure("workshop_sources");
+    const project = found(args);
+    const attached: WorkshopSource[] = project.attachments.map(
+      (name, index) => ({
+        n: index + 1,
+        kind: "file",
+        name,
+        url: null,
+        chars: 1200 * (index + 1),
+      }),
+    );
+    return answer(
+      "workshop_sources",
+      [...attached, ...project.sources].sort((a, b) => a.n - b.n),
+    );
   });
 
   simulator.handle("workshop_spec", (args: Args) => {

@@ -472,6 +472,73 @@ fn url_request() -> TranscriptionRequest {
     }
 }
 
+// --- Banc prêté aux essais d'autres modules --------------------------------
+
+/// Transcription d'essai pour les essais d'autres modules (outils de
+/// l'Atelier) : vrai décodage, faux moteur de parole (« Phrase n. »), faux
+/// yt-dlp, vraie base.
+pub(crate) struct Lab(Bench);
+
+impl Lab {
+    pub(crate) fn new() -> Lab {
+        Lab(bench())
+    }
+
+    pub(crate) fn transcription(&self) -> Transcription {
+        self.0.transcription.clone()
+    }
+
+    pub(crate) fn store(&self) -> Store {
+        self.0.store.clone()
+    }
+
+    /// Écrit un fichier son de `seconds` de parole, SANS le remettre à la
+    /// transcription ; son chemin.
+    pub(crate) fn wav(&self, name: &str, seconds: f64) -> String {
+        let path = self.0.root.join(name);
+        write_wav(&path, &speech(seconds));
+        path.to_string_lossy().into_owned()
+    }
+
+    /// Réglages de la dictée ; `installed` : un modèle est installé.
+    pub(crate) fn prepared(&self, installed: bool) -> Prepared {
+        self.0
+            .prepared(if installed { &["whisper-base"] } else { &[] })
+    }
+
+    /// Toute adresse donne ce son (titre « CopyrightX: Lecture 3.2 »).
+    pub(crate) fn fetch_speech(&self, seconds: f64) {
+        *self.0.fetcher.plan.lock() = Fetch::Audio {
+            samples: Arc::new(speech(seconds)),
+            outside: None,
+        };
+    }
+
+    /// Toute adresse attend l'annulation.
+    pub(crate) fn fetch_waits(&self) {
+        *self.0.fetcher.plan.lock() = Fetch::WaitCancel;
+    }
+
+    /// Le premier morceau transcrit attend ce feu vert (20 s au plus).
+    pub(crate) fn hold_first_piece(&self) -> std::sync::mpsc::Sender<()> {
+        let (go, gate) = std::sync::mpsc::channel();
+        *self.0.script.gate.lock() = Some(gate);
+        go
+    }
+
+    /// L'utilisateur lance la transcription de ce fichier (remis par le
+    /// sélecteur) ; son identifiant.
+    pub(crate) fn start_user(&self, path: &str) -> String {
+        self.0.transcription.grant([path.to_owned()]);
+        self.0.start(file_request(path)).unwrap()
+    }
+
+    /// Morceaux transcrits jusqu'ici.
+    pub(crate) fn pieces(&self) -> usize {
+        self.0.pieces().len()
+    }
+}
+
 // --- Essais ----------------------------------------------------------------
 
 /// Trois minutes : coupures dans les pauses (chaque passage commence au début

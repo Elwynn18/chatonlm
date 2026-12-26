@@ -7,7 +7,14 @@
 // - nouveau projet : modèle retenu et son avertissement (`small`), pièce
 //   jointe notes.md (crochet CHATONLM_E2E_PICK_FILE), tâche tapée, autonomie
 //   changée par Maj+Tab dans la zone de la tâche (le focus y reste, la ligne
-//   d'aide change ; capture) ; création ;
+//   d'aide change ; capture) ; un lien (nature proposée par le moteur, sans
+//   réseau) et un fichier audio (crochet CHATONLM_E2E_PICK_MEDIA), gardés par
+//   le projet ; adresse refusée dite près du champ ; création ;
+// - sources (le déroulé écrit ne lit ni page ni fichier : il annonce une page
+//   lue, la carte prêtée à la transcription, un fichier en échec faute de
+//   modèle de dictée) : panneau « Sources » (page lue relue de l'état sauvé,
+//   échec en clair, lien vers les modèles de dictée ; captures), sources au
+//   rapport ;
 // - vue du projet : phases, activité, puis « J'ai besoin de toi » : plan à
 //   approuver (captures claire et sombre), titre d'une partie modifié,
 //   approuvé ; le plan de la vue suit la modification (relu de l'état sauvé) ;
@@ -54,6 +61,12 @@ writeFileSync(
   "# My balcony\n\nSouth facing, 4 square metres, windy.\n",
 );
 writeFileSync(PICKS, `${file("notes.md")}\n`);
+// Fichier audio « choisi » (jamais transcrit : le déroulé écrit ne collecte
+// rien ; il doit seulement exister).
+const MEDIA = file("talk.mp3");
+writeFileSync(MEDIA, "not really a sound\n");
+const LINK = "https://example.org/tomatoes";
+const PAGE_TITLE = "Tomato basics";
 
 // Faux xdg-open : note la cible et réussit (aucune fenêtre).
 mkdirSync(path.join(ROOT, ".tools/tmp"), { recursive: true });
@@ -170,7 +183,42 @@ const REPORT = {
   proofreadBlocks: 4,
   proofreadChanged: 1,
   proofreadRejected: 0,
+  sources: [
+    {
+      n: 1,
+      kind: "file",
+      name: "notes.md",
+      url: null,
+      chars: 52,
+      chunks: 0,
+      notes: 0,
+      quotesDropped: 0,
+      landmarks: 0,
+      landmarksMissing: 0,
+      cited: false,
+    },
+    {
+      n: 2,
+      kind: "page",
+      name: PAGE_TITLE,
+      url: LINK,
+      chars: 420,
+      chunks: 2,
+      notes: 9,
+      quotesDropped: 1,
+      landmarks: 6,
+      landmarksMissing: 1,
+      cited: true,
+    },
+  ],
+  quotesChecked: 0,
+  quotesFound: 0,
+  figuresChecked: 0,
+  figuresMissing: 0,
+  readByNotes: true,
+  sourcesFailed: ["talk.mp3"],
 };
+const PAGE_TEXT = "Tomatoes need sun, water and a deep pot. ".repeat(10).trim();
 
 const emit = (kind) => ({ emit: kind });
 const phase = (name, started) =>
@@ -202,7 +250,39 @@ function script(holdMs) {
     warnings: ["small"],
     steps: [
       phase("collect", true),
-      wait(400),
+      // Sources : une page « lue » (sauvée, relue par workshop_sources), la
+      // carte prêtée le temps d'une transcription, qui échoue faute de
+      // modèle de dictée.
+      activity("readingPage", { url: LINK }),
+      wait(200),
+      save("source:2", {
+        n: 2,
+        kind: "page",
+        name: PAGE_TITLE,
+        url: LINK,
+        text: PAGE_TEXT,
+      }),
+      emit({
+        type: "sourceReady",
+        source: {
+          n: 2,
+          kind: "page",
+          name: PAGE_TITLE,
+          url: LINK,
+          chars: PAGE_TEXT.length,
+        },
+      }),
+      activity("transcribing", { name: "talk.mp3" }),
+      emit({ type: "gpuLent", to: "transcription" }),
+      wait(200),
+      emit({ type: "gpuBack" }),
+      emit({
+        type: "sourceFailed",
+        name: "talk.mp3",
+        kind: "media",
+        code: "transcription.noModel",
+      }),
+      emit({ type: "warning", code: "sourceFailed" }),
       phase("collect", false),
       phase("strategy", true),
       activity("choosingStrategy", { draw: 1 }),
@@ -406,6 +486,7 @@ try {
       env: {
         CHATONLM_E2E_WORKSHOP: SCRIPT,
         CHATONLM_E2E_PICK_FILE: PICKS,
+        CHATONLM_E2E_PICK_MEDIA: MEDIA,
         PATH: `${fakeBin}:${process.env.PATH}`,
       },
     },
@@ -509,6 +590,41 @@ try {
         "quatre niveaux, en boucle",
       );
       await pressKeys("shift+tab", { settleMs: 300 });
+      // Lien : une adresse refusée est dite près du champ (texte du moteur),
+      // puis une page, dont le moteur propose la nature sans réseau.
+      await setValue(driver, "[data-testid=workshop-link-input]", "tomatoes");
+      await driver.click(
+        await driver.waitFor("[data-testid=workshop-link-add]"),
+      );
+      await waitUntil(
+        async () =>
+          (await text(driver, "[data-testid=workshop-link-error]"))?.includes(
+            "not a web address",
+          ),
+        async () =>
+          `refus de l'adresse (vu : ${await text(driver, "[data-testid=workshop-link-error]")})`,
+      );
+      await setValue(driver, "[data-testid=workshop-link-input]", LINK);
+      await driver.click(
+        await driver.waitFor("[data-testid=workshop-link-add]"),
+      );
+      await driver.waitFor("[data-testid=workshop-link][data-kind=page]");
+      assert.equal(
+        await exists(driver, "[data-testid=workshop-link-error]"),
+        false,
+        "plus de refus une fois le lien ajouté",
+      );
+      // Fichier audio par le sélecteur de la Transcription (crochet).
+      await driver.click(
+        await driver.waitFor("[data-testid=workshop-attach-media]"),
+      );
+      await waitUntil(
+        async () =>
+          (await text(driver, "[data-testid=workshop-media]"))?.includes(
+            "talk.mp3",
+          ),
+        "pastille talk.mp3",
+      );
       await driver.screenshot(".tools/shots/workshop-new.png");
       await driver.click(await driver.waitFor("[data-testid=workshop-create]"));
 
@@ -519,6 +635,10 @@ try {
       const detail = await driver.invoke("workshop_get", { id });
       assert.equal(detail.project.autonomy, after, "autonomie choisie gardée");
       assert.deepEqual(detail.attachments, ["notes.md"]);
+      assert.equal(detail.links.length, 1, "lien gardé par le projet");
+      assert.equal(detail.links[0].kind, "page");
+      assert.match(detail.links[0].url, /^https:\/\/example\.org\/tomatoes/);
+      assert.deepEqual(detail.media, ["talk.mp3"]);
       const folder = detail.project.folder;
       assert.ok(
         realpathSync(folder).startsWith(runs),
@@ -566,6 +686,44 @@ try {
         `${TASK}: a question is waiting in the Workshop.`,
       );
       await shootBoth(driver, "[data-testid=workshop-question-plan]", "plan");
+      // Sources : pièce jointe, page lue (relue de l'état sauvé), fichier en
+      // échec avec sa raison en clair et où installer un modèle de dictée.
+      const sourceRow = (n) =>
+        `[data-testid=workshop-source][data-source='${n}']`;
+      await waitAttribute(driver, sourceRow(1), "data-state", "ready");
+      await waitAttribute(driver, sourceRow(2), "data-state", "ready");
+      await waitAttribute(driver, sourceRow(3), "data-state", "failed");
+      assert.match((await text(driver, sourceRow(1))) ?? "", /notes\.md/);
+      assert.match((await text(driver, sourceRow(2))) ?? "", /Tomato basics/);
+      assert.match(
+        (await text(driver, sourceRow(3))) ?? "",
+        /talk\.mp3.*No dictation model is installed/,
+      );
+      assert.doesNotMatch(
+        (await text(driver, "[data-testid=workshop-sources]")) ?? "",
+        /noModel|transcription\./,
+        "aucun code du moteur dans le panneau",
+      );
+      assert.match(
+        (await attribute(
+          driver,
+          `${sourceRow(3)} [data-testid=workshop-source-get-model]`,
+          "href",
+        )) ?? "",
+        /\/hub\/transcription$/,
+      );
+      assert.deepEqual(
+        (await driver.invoke("workshop_sources", { id })).map((source) => [
+          source.n,
+          source.kind,
+          source.name,
+        ]),
+        [
+          [1, "file", "notes.md"],
+          [2, "page", PAGE_TITLE],
+        ],
+      );
+      await shootBoth(driver, "[data-testid=workshop-sources]", "sources");
       // Titre de la partie 2 modifié, plan approuvé.
       await setValue(
         driver,
@@ -650,6 +808,23 @@ try {
         notified("Project finished")[0].body,
         `${TASK}: the deliverable is ready in its folder.`,
       );
+      // Sources au rapport : la pièce jointe et la page lue par notes.
+      assert.equal(
+        await driver.execute(
+          "return document.querySelectorAll('[data-testid=workshop-report-source]').length",
+        ),
+        2,
+      );
+      assert.match(
+        (await text(driver, "[data-testid=workshop-report-sources-failed]")) ??
+          "",
+        /talk\.mp3/,
+        "source en échec nommée au rapport",
+      );
+      assert.ok(
+        await exists(driver, "[data-testid=workshop-report-by-notes]"),
+        "« lu par notes » dit au rapport",
+      );
       await shootBoth(driver, "[data-testid=workshop-report]", "report");
       // Livrable et rapport écrits dans le dossier du projet.
       assert.match(
@@ -718,4 +893,6 @@ try {
 } finally {
   await desk.stop();
 }
-console.log("✓ Atelier : création, plan approuvé, pause, livraison, rapport");
+console.log(
+  "✓ Atelier : création (lien, audio), sources, plan approuvé, pause, livraison, rapport",
+);

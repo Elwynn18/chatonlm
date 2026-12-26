@@ -14,7 +14,9 @@ use url::Url;
 
 use super::fetch::Page;
 
-/// Texte gardé d'une page, au plus (caractères).
+/// Texte gardé d'une page lue dans une conversation, au plus (caractères ;
+/// l'Atelier, qui lit par notes, donne sa propre borne aux fonctions
+/// `*_capped`).
 pub const MAX_TEXT: usize = 40_000;
 /// Liens gardés d'une page, au plus.
 pub const MAX_LINKS: usize = 100;
@@ -59,11 +61,20 @@ const BLOCKS: &[&str] = &[
 ];
 
 /// Page en texte simple.
+#[cfg(test)]
 pub fn plain(source: &str) -> Page {
+    plain_capped(source, MAX_TEXT)
+}
+
+/// Page en texte simple, texte borné à `max` caractères (`truncated` : la
+/// borne a coupé le texte).
+pub fn plain_capped(source: &str, max: usize) -> Page {
+    let (text, truncated) = tidy(source, max);
     Page {
         title: String::new(),
-        text: tidy(source),
+        text,
         links: Vec::new(),
+        truncated,
     }
 }
 
@@ -75,7 +86,14 @@ pub fn html(source: &str, base: &Url) -> Page {
 
 /// Comme [`html`], interrompue dès que `stop` est levé (texte partiel, que
 /// l'appelant jette).
+#[cfg(test)]
 pub fn html_until(source: &str, base: &Url, stop: &AtomicBool) -> Page {
+    html_capped(source, base, stop, MAX_TEXT)
+}
+
+/// Comme [`html_until`], texte borné à `max` caractères (`truncated` : la
+/// borne a coupé le texte).
+pub fn html_capped(source: &str, base: &Url, stop: &AtomicBool, max: usize) -> Page {
     let mut text = String::new();
     let mut title = String::new();
     let mut links: Vec<String> = Vec::new();
@@ -153,15 +171,18 @@ pub fn html_until(source: &str, base: &Url, stop: &AtomicBool) -> Page {
         }
     }
     text.push_str(rest);
-    let title: String = tidy(&title)
+    let title: String = tidy(&title, MAX_TEXT)
+        .0
         .replace('\n', " ")
         .chars()
         .take(MAX_TITLE)
         .collect();
+    let (text, truncated) = tidy(&text, max);
     Page {
         title,
-        text: tidy(&text),
+        text,
         links,
+        truncated,
     }
 }
 
@@ -308,8 +329,9 @@ fn entity(name: &str) -> Option<char> {
 }
 
 /// Entités décodées, contrôles retirés, blancs d'une ligne resserrés, lignes
-/// vides réduites à une, texte borné à [`MAX_TEXT`].
-fn tidy(text: &str) -> String {
+/// vides réduites à une, texte borné à `max` caractères ; le drapeau dit si
+/// la borne a coupé le texte.
+fn tidy(text: &str, max: usize) -> (String, bool) {
     let decoded = decode(text);
     let mut lines: Vec<String> = Vec::new();
     for line in decoded.lines() {
@@ -329,5 +351,9 @@ fn tidy(text: &str) -> String {
     while lines.last().is_some_and(String::is_empty) {
         lines.pop();
     }
-    lines.join("\n").chars().take(MAX_TEXT).collect()
+    let whole = lines.join("\n");
+    match whole.char_indices().nth(max) {
+        Some((at, _)) => (whole[..at].to_owned(), true),
+        None => (whole, false),
+    }
 }

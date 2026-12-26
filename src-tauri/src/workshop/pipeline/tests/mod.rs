@@ -3,18 +3,26 @@
 
 mod bench;
 mod fake;
+mod sources;
 
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::RunEnd;
+use super::host::Host;
+use super::model::Model;
 use super::types::{
     Answer, Autonomy, BrickKind, BrickPlan, BrickState, CheckMethod, EventKind, Plan, ProjectState,
     Question, Report, Route, StateKey, Strategy,
 };
-use super::{RunEnd, run};
 use crate::agent::AgentError;
 use fake::{FakeHost, FakeModel, Reply, Req, filler, form, good_plan, questions};
+
+/// Passage sans outil (aucune source à chercher) : la plupart des essais.
+async fn run(host: &dyn Host, model: &dyn Model) -> RunEnd {
+    super::run(host, model, &super::tools::NoTools).await
+}
 
 /// Rien de scénarisé : un bon modèle.
 fn nothing(_: &Req) -> Option<Reply> {
@@ -1511,17 +1519,22 @@ async fn attachments_follow_the_context_and_a_cut_is_reported() {
     let model = FakeModel::new(&host.trace, nothing);
     assert!(matches!(run(&host, &model).await, RunEnd::Delivered { .. }));
     let direct = &model.of("direct")[0];
-    assert!(direct.user.contains("FIN\n</document>"));
+    assert!(direct.user.contains("FIN\n</source>"));
     assert!(!host.events().contains(&EventKind::Warning {
         code: "attachmentsCut".into()
     }));
     assert!(!report(&host).not_checked.contains(&"documents".to_owned()));
 
+    // Lot 4 : un document trop long est lu par notes ; il n'est coupé que
+    // si la lecture ne donne rien (modèle illisible sur chaque passage).
     let host = with_document(FakeHost::new(Autonomy::Autonomous), 33_000);
-    let mut model = FakeModel::new(&host.trace, nothing);
+    let mut model = FakeModel::new(&host.trace, |req| {
+        (req.role == "notes").then(|| Reply::Err(AgentError::Unreadable))
+    });
     model.context = 16_384;
     assert!(matches!(run(&host, &model).await, RunEnd::Delivered { .. }));
     assert!(model.of("direct").is_empty());
+    assert!(model.of("factJudge")[0].user.contains("[… cut]"));
     assert!(host.events().contains(&EventKind::Warning {
         code: "attachmentsCut".into()
     }));
@@ -1643,8 +1656,10 @@ async fn a_refused_write_fails_with_a_stable_code() {
 /// documents partent avant de dépasser.
 #[tokio::test]
 async fn a_short_context_lowers_the_brief_cap() {
+    // Lot 4 : le document, trop long pour ce contexte, est lu par notes ;
+    // la version directe est refusée pour mener aux sections.
     let host = with_document(FakeHost::new(Autonomy::Autonomous), 30_000);
-    let mut model = FakeModel::new(&host.trace, nothing);
+    let mut model = FakeModel::new(&host.trace, direct_fails);
     model.context = 20_000;
     assert!(matches!(run(&host, &model).await, RunEnd::Delivered { .. }));
     let tokens = |text: &str| text.chars().count().div_ceil(4);
@@ -1755,7 +1770,7 @@ async fn capital_criteria_are_written_in_normal_case() {
         spec.criteria[3].text,
         "Lorsqu'on lit la section calendrier, le livrable doit donner les mois de semis."
     );
-    let call = super::prompts::spec_call("t", &[], 100, "fr", "", &[]);
+    let call = super::prompts::spec_call("t", "", "fr", "", &[]);
     assert!(!call.system.contains("THE DELIVERABLE MUST"));
     assert!(call.system.contains("never in capital letters"));
 }

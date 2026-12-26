@@ -37,7 +37,7 @@ pub mod segment;
 /// « Synthétiser » : document de lecture tiré d'une transcription (lot 6).
 pub mod synthesis;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub mod ytdlp;
 
 use std::collections::{HashSet, VecDeque};
@@ -427,6 +427,24 @@ impl TranscriptionJob {
     }
 }
 
+/// Extensions des fichiers audio et vidéo proposées par le sélecteur
+/// (formats lus par `media_audio`), en minuscules.
+pub const MEDIA_EXTENSIONS: &[&str] = &[
+    "mp3", "m4a", "aac", "mp4", "m4v", "mov", "mkv", "webm", "mka", "ogg", "oga", "opus", "flac",
+    "wav", "aif", "aiff", "caf",
+];
+
+/// Le nom (ou le chemin, ou la fin d'une adresse) porte une extension de
+/// fichier audio ou vidéo, casse ignorée. Logique pure, commune à Linux et
+/// Windows (un nom sans point n'est pas un média).
+pub fn is_media_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, extension)| {
+        MEDIA_EXTENSIONS
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+    })
+}
+
 /// Nom d'un fichier (titre par défaut).
 pub fn file_name(path: &str) -> Option<String> {
     Path::new(path)
@@ -612,10 +630,6 @@ pub(crate) async fn prepare_in(store: &Store, models_dir: PathBuf) -> AppResult<
 /// langue de la dictée. Le chemin doit être remis
 /// ([`Transcription::grant`]) avant [`Transcription::start`], comme ceux du
 /// sélecteur.
-#[expect(
-    dead_code,
-    reason = "appelant : l'Atelier (lot 2) ; parties essayées : `prepare_in`, `file_request`"
-)]
 pub(crate) async fn prepare_file(
     app: &tauri::AppHandle,
     store: &Store,
@@ -626,10 +640,6 @@ pub(crate) async fn prepare_file(
 
 /// Transcription d'une adresse de vidéo demandée par le moteur, avec le
 /// modèle et la langue de la dictée.
-#[expect(
-    dead_code,
-    reason = "appelant : l'Atelier (lot 2) ; parties essayées : `prepare_in`, `url_request`"
-)]
 pub(crate) async fn prepare_url(
     app: &tauri::AppHandle,
     store: &Store,
@@ -639,7 +649,6 @@ pub(crate) async fn prepare_url(
 }
 
 /// Demande pour un fichier, réglages de la dictée.
-#[cfg_attr(not(test), expect(dead_code, reason = "appelant : l'Atelier (lot 2)"))]
 pub(crate) fn file_request(path: &str) -> TranscriptionRequest {
     TranscriptionRequest {
         source: Source::File { path: path.into() },
@@ -649,7 +658,6 @@ pub(crate) fn file_request(path: &str) -> TranscriptionRequest {
 }
 
 /// Demande pour une adresse, réglages de la dictée.
-#[cfg_attr(not(test), expect(dead_code, reason = "appelant : l'Atelier (lot 2)"))]
 pub(crate) fn url_request(url: &str) -> TranscriptionRequest {
     TranscriptionRequest {
         source: Source::Url { url: url.into() },
@@ -685,7 +693,6 @@ pub struct TranscriptionEnd {
 }
 
 /// Attente impossible ([`Transcription::wait`]).
-#[cfg_attr(not(test), expect(dead_code, reason = "appelant : l'Atelier (lot 2)"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaitError {
     /// Ni en cours, ni parmi les [`ENDS_KEPT`] dernières finies
@@ -935,7 +942,13 @@ impl Transcription {
         self.shared.inner.lock().granted = Granted::default();
     }
 
-    fn is_granted(&self, path: &str) -> bool {
+    /// Une transcription tourne (une seule à la fois).
+    pub fn busy(&self) -> bool {
+        self.shared.inner.lock().running
+    }
+
+    /// Le chemin a été remis (sélecteur, dépôt natif) et l'est encore.
+    pub(crate) fn is_granted(&self, path: &str) -> bool {
         self.shared.inner.lock().granted.paths.contains(path)
     }
 
@@ -1021,7 +1034,6 @@ impl Transcription {
 
     /// Annule la transcription `id` si c'est elle qui tourne (une autre,
     /// lancée depuis par la page, continue).
-    #[cfg_attr(not(test), expect(dead_code, reason = "appelant : l'Atelier (lot 2)"))]
     pub fn cancel_id(&self, id: &str) {
         let inner = self.shared.inner.lock();
         if inner.running
@@ -1036,7 +1048,6 @@ impl Transcription {
     /// S'abonner AVANT [`Transcription::start`] reste le plus sûr : une fin
     /// déjà passée n'est pas rediffusée (seul [`Transcription::wait`] relit
     /// les [`ENDS_KEPT`] dernières).
-    #[cfg_attr(not(test), expect(dead_code, reason = "appelant : l'Atelier (lot 2)"))]
     pub fn subscribe(&self) -> broadcast::Receiver<TranscriptionEnd> {
         self.shared.ended.subscribe()
     }
@@ -1044,7 +1055,6 @@ impl Transcription {
     /// Attend la fin de la transcription `id` (en cours, ou parmi les
     /// [`ENDS_KEPT`] dernières finies). `cancel` abandonne l'attente et
     /// annule cette transcription.
-    #[cfg_attr(not(test), expect(dead_code, reason = "appelant : l'Atelier (lot 2)"))]
     pub async fn wait(
         &self,
         id: &str,

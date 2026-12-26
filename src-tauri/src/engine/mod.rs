@@ -840,6 +840,27 @@ impl Engine {
         self.inner.stop_all(taken).await;
     }
 
+    /// Arrête le modèle `id` seulement s'il est LIBRE (prêt, sans `Lease` ni
+    /// demande qui attend son chargement) et attend la fin de son processus ;
+    /// rend `true` si une instance a été arrêtée. Une instance tenue par un
+    /// travail (réponse d'une conversation, cours de l'Étude, synthèse d'une
+    /// transcription…) ou en cours de chargement n'est pas touchée : au
+    /// contraire de [`Engine::unload`], aucune requête en cours n'échoue. Le
+    /// choix se fait sous le verrou de l'état : un `Lease` pris juste avant
+    /// protège son modèle, un `ensure` venu juste après le relance. Voulu
+    /// pour le prêt de la carte ([`crate::resources::lend`]).
+    pub async fn unload_idle(&self, id: &str) -> bool {
+        let taken = self
+            .inner
+            .take(|instance| same_model(&instance.id, id) && instance.idle());
+        if taken.is_empty() {
+            return false;
+        }
+        mark_unloaded(&taken);
+        self.inner.stop_all(taken).await;
+        true
+    }
+
     /// Effacement de `id` (suppression du modèle) : tant que le résultat
     /// vit, `ensure` le refuse (`NotInstalled`), pour qu'aucune demande ne le
     /// relance entre son déchargement et l'effacement de ses fichiers.

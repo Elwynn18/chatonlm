@@ -722,6 +722,11 @@
     "wrongAnswer": "Esta respuesta no corresponde a la pregunta",
     "folderKept": "El proyecto se ha eliminado, pero su carpeta no",
     "folderMissing": "La carpeta del proyecto ya no existe",
+    "tooManyLinks": "{max} enlaces como máximo",
+    "badLink": "{url}: no es una dirección web (debe empezar por http:// o https://)",
+    "tooManyMedia": "{max} archivos de audio o vídeo como máximo",
+    "badMedia": "{name}: este archivo de audio o vídeo no se puede usar. Vuelve a añadirlo",
+    "researchWebOff": "La investigación documentada necesita la web: permite la búsqueda web de los proyectos en los ajustes",
     "disk": {
       "project": "Proyecto",
       "source": "fuente",

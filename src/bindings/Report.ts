@@ -3,6 +3,7 @@ import type { BrickReport } from "./BrickReport";
 import type { Check } from "./Check";
 import type { Route } from "./Route";
 import type { Strategy } from "./Strategy";
+import type { WorkshopSourceReport } from "./WorkshopSourceReport";
 
 /**
  * Rapport de vérification (sauvé sous [`StateKey::Report`] ; la page le
@@ -57,4 +58,34 @@ proofreadChanged: number,
  * Corrections de la relecture écartées par le garde-fou (le passage
  * garde alors son texte).
  */
-proofreadRejected: number, };
+proofreadRejected: number, 
+/**
+ * Sources du projet (pièces jointes, liens, médias, pages trouvées).
+ */
+sources: Array<WorkshopSourceReport>, 
+/**
+ * Passages entre guillemets du livrable cherchés dans les sources.
+ */
+quotesChecked: number, 
+/**
+ * Ceux retrouvés mot pour mot.
+ */
+quotesFound: number, 
+/**
+ * Nombres du livrable cherchés dans les sources.
+ */
+figuresChecked: number, 
+/**
+ * Ceux absents de toutes les sources (non bloquant).
+ */
+figuresMissing: number, 
+/**
+ * Les sources ont été lues par notes (trop longues pour les consignes).
+ */
+readByNotes: boolean, 
+/**
+ * Sources données par l'utilisateur (liens, médias) qui n'ont pas pu
+ * être lues ou transcrites : leur nom (adresse, nom du fichier). Le
+ * travail s'est fait sans elles (avertissement `sourceFailed`).
+ */
+sourcesFailed: Array<string>, };

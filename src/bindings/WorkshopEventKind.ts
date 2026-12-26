@@ -8,8 +8,10 @@ import type { WorkshopActivity } from "./WorkshopActivity";
 import type { WorkshopAnswer } from "./WorkshopAnswer";
 import type { WorkshopPlan } from "./WorkshopPlan";
 import type { WorkshopQuestion } from "./WorkshopQuestion";
+import type { WorkshopSource } from "./WorkshopSource";
+import type { WorkshopSourceKind } from "./WorkshopSourceKind";
 
 /**
  * Ce qui arrive à un projet.
  */
-export type WorkshopEventKind = { "type": "phaseStarted", phase: Phase, } | { "type": "phaseDone", phase: Phase, } | { "type": "strategyChosen", strategy: Strategy, unanimous: boolean, } | { "type": "planReady", plan: WorkshopPlan, } | { "type": "brick", id: number, state: BrickState, attempt: number, } | { "type": "brickChecks", id: number, attempt: number, checks: Array<Check>, } | { "type": "activity", activity: WorkshopActivity, } | { "type": "questionAsked", question: WorkshopQuestion, } | { "type": "answerReceived", answer: WorkshopAnswer, } | { "type": "gpuLent", to: string, } | { "type": "gpuBack" } | { "type": "yielding" } | { "type": "resumed" } | { "type": "modelWarnings", model: string, warnings: Array<string>, } | { "type": "warning", code: string, } | { "type": "error", code: string, } | { "type": "finished", state: ProjectState, };
+export type WorkshopEventKind = { "type": "phaseStarted", phase: Phase, } | { "type": "phaseDone", phase: Phase, } | { "type": "strategyChosen", strategy: Strategy, unanimous: boolean, } | { "type": "planReady", plan: WorkshopPlan, } | { "type": "brick", id: number, state: BrickState, attempt: number, } | { "type": "brickChecks", id: number, attempt: number, checks: Array<Check>, } | { "type": "activity", activity: WorkshopActivity, } | { "type": "questionAsked", question: WorkshopQuestion, } | { "type": "answerReceived", answer: WorkshopAnswer, } | { "type": "gpuLent", to: string, } | { "type": "gpuBack" } | { "type": "yielding" } | { "type": "resumed" } | { "type": "sourceReady", source: WorkshopSource, } | { "type": "sourceFailed", name: string, kind: WorkshopSourceKind, code: string, } | { "type": "modelWarnings", model: string, warnings: Array<string>, } | { "type": "warning", code: string, } | { "type": "error", code: string, } | { "type": "finished", state: ProjectState, };

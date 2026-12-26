@@ -63,7 +63,7 @@ use crate::store::chats::{ToolCallError, ToolCallErrorCode};
 use web_search::SearchError;
 
 pub use fetch::Policy;
-pub(crate) use fetch::{FetchError, Page, fetch};
+pub(crate) use fetch::{FetchError, Page};
 
 pub const WEB_SEARCH: &str = "web_search";
 pub const WEB_FETCH: &str = "web_fetch";
@@ -488,7 +488,6 @@ async fn web_fetch(
 }
 
 /// Échec de [`read_page`].
-#[cfg_attr(not(test), expect(dead_code, reason = "appelant : l'Atelier (lot 2)"))]
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ReadPageError {
     /// Arrêt demandé par l'appelant.
@@ -500,12 +499,19 @@ pub(crate) enum ReadPageError {
     Fetch(#[from] FetchError),
 }
 
+/// Texte gardé d'une page lue pour l'Atelier, au plus (caractères). La
+/// borne d'une conversation ([`page::MAX_TEXT`], 40 000) protège le contexte
+/// du modèle ; l'Atelier lit ses sources par notes et n'en a pas besoin :
+/// une page longue coupée au tiers faisait un rapport sur ce seul tiers.
+/// Au-delà de cette borne, [`Page::truncated`] le dit.
+pub(crate) const READ_PAGE_MAX_TEXT: usize = 200_000;
+
 /// Lit une page publique pour le moteur (Atelier) : mêmes protections que
 /// `web_fetch` (adresses publiques seulement, revérifiées à chaque
 /// redirection, [`fetch::MAX_REDIRECTS`] au plus, 4 Mio, 30 s extraction
-/// comprise, 40 000 caractères de texte), sans la liste des adresses
-/// permises d'une conversation ; `cancel` interrompt la lecture.
-#[cfg_attr(not(test), expect(dead_code, reason = "appelant : l'Atelier (lot 2)"))]
+/// comprise), texte borné à [`READ_PAGE_MAX_TEXT`] caractères (drapeau
+/// `truncated` au-delà), sans la liste des adresses permises d'une
+/// conversation ; `cancel` interrompt la lecture.
 pub(crate) async fn read_page(
     url: &str,
     cancel: &CancellationToken,
@@ -513,8 +519,9 @@ pub(crate) async fn read_page(
     read_page_with(&Policy::public(), url, cancel, FETCH_TIMEOUT).await
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "appelant : l'Atelier (lot 2)"))]
-async fn read_page_with(
+/// [`read_page`] avec ces règles d'accès et ce délai (essais : faux site
+/// local).
+pub(crate) async fn read_page_with(
     policy: &Policy,
     url: &str,
     cancel: &CancellationToken,
@@ -523,7 +530,10 @@ async fn read_page_with(
     tokio::select! {
         biased;
         () = cancel.cancelled() => Err(ReadPageError::Cancelled),
-        fetched = tokio::time::timeout(timeout, fetch(policy, url.trim())) => match fetched {
+        fetched = tokio::time::timeout(
+            timeout,
+            fetch::fetch_capped(policy, url.trim(), READ_PAGE_MAX_TEXT),
+        ) => match fetched {
             Err(_) => Err(ReadPageError::Timeout),
             Ok(page) => Ok(page?),
         },
@@ -596,4 +606,4 @@ pub(crate) async fn fake_web() -> FakeWeb {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

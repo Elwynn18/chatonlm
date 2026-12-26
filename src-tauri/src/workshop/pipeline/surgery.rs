@@ -274,18 +274,15 @@ impl Run<'_> {
         }
         let sentences: Vec<&str> = edits.iter().filter_map(|e| e.sentence.as_deref()).collect();
         if !sentences.is_empty() {
-            // Re-jugement des seules phrases reprises.
+            // Re-jugement des seules phrases reprises, avec les sources qui
+            // les concernent.
+            let rejudged = sentences.join("\n");
+            let docs = self.docs_for_judge(id, &rejudged, &rejudged).await?;
             let value = soft(
                 self.json(
                     StateKey::FactJudge { id, version: 2 },
                     Activity::FixingSentences { id },
-                    prompts::fact_judge_call(
-                        spec,
-                        &sentences.join("\n"),
-                        &[],
-                        &self.project().attachments,
-                        self.attachment_room(),
-                    ),
+                    prompts::fact_judge_call(spec, &rejudged, &[], &docs, self.cites()),
                 )
                 .await,
             )?;

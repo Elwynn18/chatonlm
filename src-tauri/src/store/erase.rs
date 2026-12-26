@@ -51,6 +51,8 @@ const ERASED_TABLES: &[&str] = &[
     "model_prefs",
     "workshop_projects",
     "workshop_attachments",
+    "workshop_links",
+    "workshop_media",
     "workshop_state",
     "workshop_events",
     "workshop_questions",
@@ -119,6 +121,8 @@ const ERASE: &str = "
     DELETE FROM workshop_events;
     DELETE FROM workshop_state;
     DELETE FROM workshop_attachments;
+    DELETE FROM workshop_links;
+    DELETE FROM workshop_media;
     DELETE FROM workshop_projects;
     DELETE FROM bridge_clients;
     INSERT OR IGNORE INTO remote_retired_ids (id) SELECT id FROM remote_providers;
@@ -264,6 +268,10 @@ mod tests {
                              '/home/u/Projets/guide', 1, 1);
                  INSERT INTO workshop_attachments (project_id, position, filename, text)
                      VALUES (1, 0, 'notes.txt', 'mes notes');
+                 INSERT INTO workshop_links (project_id, position, url, kind)
+                     VALUES (1, 0, 'https://example.org/article', 'page');
+                 INSERT INTO workshop_media (project_id, position, name, path)
+                     VALUES (1, 0, 'cours.mp3', '/home/u/cours.mp3');
                  INSERT INTO workshop_state (project_id, key, value, updated_at)
                      VALUES (1, 'spec', '{}', 1);
                  INSERT INTO workshop_events (project_id, seq, at, event) VALUES (1, 1, 1, '{}');

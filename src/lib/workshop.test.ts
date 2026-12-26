@@ -1,7 +1,11 @@
 // Fonctions pures de l'Atelier : curseur d'autonomie (Maj+Tab), titre et
 // dossier tirés de la tâche comme le moteur, pastille de la carte, codes du
 // moteur traduits (erreurs, avertissements, vérifications, mesures), frise
-// des phases, temps de travail, phrases de l'activité et du journal.
+// des phases, temps de travail, phrases de l'activité et du journal ;
+// sources (lot 4) : stratégies offertes, lignes du panneau (numéro d'après la
+// position, lue, pas encore lue, en échec, pages trouvées), raisons d'un
+// échec en clair, fichier audio ou vidéo reconnu, requêtes à permettre,
+// activités, erreurs, avertissements et vérifications des sources.
 
 import { describe, expect, it } from "vitest";
 import type { ProjectSummary } from "@/bindings/ProjectSummary";
@@ -18,15 +22,23 @@ import {
   projectIdOf,
   errorKey,
   eventText,
+  fileNameOf,
   folderNameOf,
   isDoubtful,
+  isMediaPath,
   isSignal,
   isToReview,
   moveBrick,
+  needsDictationModel,
   nextAutonomy,
   phaseMarks,
   planChanged,
   readMeasure,
+  searchQueries,
+  sourceFailureKey,
+  sourceRows,
+  strategyAvailable,
+  STRATEGIES,
   titleOf,
   warningKey,
 } from "@/lib/workshop";
@@ -365,6 +377,328 @@ describe("workshop logic", () => {
       ),
     };
     expect(planChanged(DEMO_PLAN, renamed)).toBe(true);
+  });
+
+  it("offers documented research and document analysis, not code yet", () => {
+    expect(STRATEGIES.filter(strategyAvailable)).toEqual([
+      "generic",
+      "longForm",
+      "research",
+      "documents",
+    ]);
+  });
+
+  it("numbers the sources by position, and says which are read, waiting or failed", () => {
+    const given = {
+      attachments: ["notes.md"],
+      links: [
+        { url: "https://example.org/a", kind: "page" as const },
+        { url: "https://youtu.be/x", kind: "media" as const },
+      ],
+      media: ["talk.mp4"],
+    };
+    // Rien de lu : chaque source donnée a déjà son numéro.
+    expect(
+      sourceRows(given, [], []).map((row) => [row.n, row.kind, row.state]),
+    ).toEqual([
+      [1, "file", "pending"],
+      [2, "page", "pending"],
+      [3, "media", "pending"],
+      [4, "media", "pending"],
+    ]);
+    const log = events(
+      {
+        type: "sourceFailed",
+        name: "https://youtu.be/x",
+        kind: "media",
+        code: "transcription.noModel",
+      },
+      // Même nom qu'un lien, autre nature : ce n'est pas lui.
+      { type: "sourceFailed", name: "talk.mp4", kind: "page", code: "io" },
+      {
+        type: "sourceReady",
+        source: {
+          n: 4,
+          kind: "media",
+          name: "A talk",
+          url: null,
+          chars: 900,
+        },
+      },
+      // Page trouvée par la recherche : après les sources données.
+      {
+        type: "sourceReady",
+        source: {
+          n: 6,
+          kind: "page",
+          name: "Found page",
+          url: "https://found.example/p",
+          chars: 4000,
+        },
+      },
+    );
+    const listed = [
+      { n: 1, kind: "file" as const, name: "notes.md", url: null, chars: 1200 },
+      {
+        n: 2,
+        kind: "page" as const,
+        name: "An article",
+        url: "https://example.org/a",
+        chars: 5400,
+      },
+    ];
+    expect(sourceRows(given, listed, log)).toEqual([
+      {
+        n: 1,
+        kind: "file",
+        name: "notes.md",
+        url: null,
+        chars: 1200,
+        state: "ready",
+        code: null,
+      },
+      {
+        n: 2,
+        kind: "page",
+        name: "An article",
+        url: "https://example.org/a",
+        chars: 5400,
+        state: "ready",
+        code: null,
+      },
+      {
+        n: 3,
+        kind: "media",
+        name: "https://youtu.be/x",
+        url: "https://youtu.be/x",
+        chars: null,
+        state: "failed",
+        code: "transcription.noModel",
+      },
+      {
+        n: 4,
+        kind: "media",
+        name: "A talk",
+        url: null,
+        chars: 900,
+        state: "ready",
+        code: null,
+      },
+      {
+        n: 6,
+        kind: "page",
+        name: "Found page",
+        url: "https://found.example/p",
+        chars: 4000,
+        state: "ready",
+        code: null,
+      },
+    ]);
+    // Reprise : la source en échec a fini par être lue ; le dernier échec
+    // d'une autre l'emporte.
+    const retried = sourceRows(
+      given,
+      [
+        {
+          n: 3,
+          kind: "media",
+          name: "A video",
+          url: "https://youtu.be/x",
+          chars: 700,
+        },
+      ],
+      [
+        ...log,
+        ...events(
+          {
+            type: "sourceFailed",
+            name: "https://example.org/a",
+            kind: "page",
+            code: "timeout",
+          },
+          {
+            type: "sourceFailed",
+            name: "https://example.org/a",
+            kind: "page",
+            code: "notFound",
+          },
+        ),
+      ],
+    );
+    expect(retried[2]).toMatchObject({ state: "ready", name: "A video" });
+    expect(retried[1]).toMatchObject({ state: "failed", code: "notFound" });
+  });
+
+  it("says why a source failed in words, and when a dictation model would fix it", () => {
+    expect(t(sourceFailureKey("timeout"))).toBe(
+      "The site took too long to answer.",
+    );
+    expect(t(sourceFailureKey("blocked"))).toBe("The site refused to be read.");
+    expect(t(sourceFailureKey("empty"))).toBe("No text could be read from it.");
+    expect(t(sourceFailureKey("transcription.noModel"))).toBe(
+      "No dictation model is installed, so nothing can be transcribed.",
+    );
+    // Deux « tooLarge » : la page, et le fichier à transcrire.
+    expect(t(sourceFailureKey("tooLarge"))).toBe(
+      "The page is too big to be read.",
+    );
+    expect(t(sourceFailureKey("transcription.tooLarge"))).toBe(
+      "The file is too big to be transcribed.",
+    );
+    expect(t(sourceFailureKey("transcription.unavailable"))).toBe(
+      "The transcription failed.",
+    );
+    expect(t(sourceFailureKey("search.rateLimited"))).toBe(
+      "The web search failed.",
+    );
+    expect(t(sourceFailureKey("somethingNew"))).toBe("It couldn't be read.");
+    expect(needsDictationModel("transcription.noModel")).toBe(true);
+    expect(needsDictationModel("transcription.modelNotInstalled")).toBe(true);
+    expect(needsDictationModel("transcription.noSpeech")).toBe(false);
+    expect(needsDictationModel("noModel")).toBe(false);
+  });
+
+  it("knows an audio or video file by its extension, whatever its case and system", () => {
+    const extensions = ["mp3", "mp4", "wav"];
+    expect(isMediaPath("/home/u/talk.mp4", extensions)).toBe(true);
+    expect(isMediaPath("C:\\Users\\u\\Interview.MP3", extensions)).toBe(true);
+    expect(isMediaPath("/home/u/notes.md", extensions)).toBe(false);
+    expect(isMediaPath("/home/u/mp4", extensions)).toBe(false);
+    expect(isMediaPath("/home/u/.mp4", extensions)).toBe(false);
+    expect(isMediaPath("/home/u.mp4/notes", extensions)).toBe(false);
+    expect(isMediaPath("/home/u/talk.mp4", [])).toBe(false);
+    expect(fileNameOf("C:\\Users\\u\\Interview.MP3")).toBe("Interview.MP3");
+    expect(fileNameOf("/home/u/talk.mp4")).toBe("talk.mp4");
+  });
+
+  it("lists the searches to allow, one per line", () => {
+    expect(searchQueries("urban compost rules\n\n  balcony worms \n")).toEqual([
+      "urban compost rules",
+      "balcony worms",
+    ]);
+    expect(searchQueries("")).toEqual([]);
+  });
+
+  it("puts the activities, errors, warnings and checks of the sources in words", () => {
+    const name = () => "";
+    const said = (activity: Parameters<typeof eventText>[1]["kind"]) =>
+      eventText(t, events(activity)[0], name);
+    expect(
+      said({
+        type: "activity",
+        activity: { code: "transcribing", name: "talk.mp4" },
+      }),
+    ).toBe("Transcribing “talk.mp4”…");
+    expect(
+      said({
+        type: "activity",
+        activity: { code: "readingPage", url: "https://example.org/a" },
+      }),
+    ).toBe("Reading https://example.org/a…");
+    expect(
+      said({ type: "activity", activity: { code: "writingQuestions" } }),
+    ).toBe("Writing the research questions…");
+    expect(
+      said({
+        type: "activity",
+        activity: { code: "searching", n: 2, total: 7 },
+      }),
+    ).toBe("Searching the web (search 2 of 7)…");
+    expect(
+      said({
+        type: "activity",
+        activity: { code: "readingSource", source: 3, chunk: 2, chunks: 9 },
+      }),
+    ).toBe("Reading source 3 and taking notes (passage 2 of 9)…");
+    expect(
+      said({
+        type: "activity",
+        activity: { code: "completingNotes", source: 3, chunk: 2 },
+      }),
+    ).toBe("Completing the notes on source 3 (passage 2)…");
+    expect(
+      said({
+        type: "sourceReady",
+        source: {
+          n: 2,
+          kind: "page",
+          name: "An article",
+          url: "https://example.org/a",
+          chars: 5400,
+        },
+      }),
+    ).toBe("Source 2 ready: An article.");
+    expect(
+      said({
+        type: "sourceFailed",
+        name: "talk.mp4",
+        kind: "media",
+        code: "transcription.noSpeech",
+      }),
+    ).toBe("Source not usable: talk.mp4. No speech was heard in it.");
+
+    const generic = t(errorKey("somethingNew"));
+    for (const code of ["webOff", "webDenied", "noSources"]) {
+      expect(t(errorKey(code))).not.toBe(generic);
+    }
+    expect(t(errorKey("webDenied"))).toBe(
+      "The web searches weren't allowed: documented research can't be done without them.",
+    );
+    const vague = t(warningKey("somethingNew"));
+    for (const code of [
+      "sourceFailed",
+      "pageSkipped",
+      "searchFailed",
+      "fewSources",
+      "quotesDropped",
+      "notesCapped",
+      "readingFailed",
+      "questionsFallback",
+      "noSources",
+    ]) {
+      expect(t(warningKey(code))).not.toBe(vague);
+    }
+    expect(t(warningKey("fewSources"))).toBe(
+      "Few pages could be read: the research rests on fewer than four.",
+    );
+
+    const unnamed = checkSubject(t, check("somethingNew", false));
+    for (const code of [
+      "quote",
+      "citation",
+      "uncited",
+      "figure",
+      "quoteRemoved",
+      "citationRemoved",
+    ]) {
+      expect(checkSubject(t, check(code, false))).not.toBe(unnamed);
+    }
+    // Le détail est l'endroit fautif (contenu du livrable), jamais le code
+    // de la preuve.
+    expect(
+      checkDetail(
+        t,
+        check("quote", false, {
+          evidence: "notFound",
+          where: "recall always collapses before ten thousand tokens",
+        }),
+      ),
+    ).toBe("recall always collapses before ten thousand tokens");
+    expect(
+      checkDetail(
+        t,
+        check("citation", false, { evidence: "unknown", where: "[7]" }),
+      ),
+    ).toBe("[7]");
+    expect(
+      checkDetail(
+        t,
+        check("figure", false, { evidence: "42 %", where: "42 %" }),
+      ),
+    ).toBe("42 %");
+    expect(
+      checkDetail(t, check("uncited", false, { evidence: "0", where: null })),
+    ).toBeNull();
   });
 
   it("follows the language", () => {

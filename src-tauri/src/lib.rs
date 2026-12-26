@@ -721,7 +721,9 @@ pub fn run() {
             commands::workshop::workshop_delete,
             commands::workshop::workshop_events,
             commands::workshop::workshop_get,
+            commands::workshop::workshop_link_kind,
             commands::workshop::workshop_list,
+            commands::workshop::workshop_media_extensions,
             commands::workshop::workshop_model_check,
             commands::workshop::workshop_open_folder,
             commands::workshop::workshop_open_file,
@@ -732,6 +734,7 @@ pub fn run() {
             commands::workshop::workshop_resume,
             commands::workshop::workshop_set_settings,
             commands::workshop::workshop_settings,
+            commands::workshop::workshop_sources,
             commands::workshop::workshop_spec,
             #[cfg(feature = "e2e")]
             context_menu::e2e::e2e_last_context_menu,

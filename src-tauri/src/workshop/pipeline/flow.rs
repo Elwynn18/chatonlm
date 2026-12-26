@@ -259,7 +259,12 @@ impl Run<'_> {
 
     async fn draw(&self, n: u8, temperature: f32) -> Result<Option<(Strategy, Vec<String>)>, Stop> {
         let project = self.project();
-        let call = prompts::strategy_call(&project.task, &project.attachments, temperature);
+        let call = prompts::strategy_call(
+            &project.task,
+            &self.material.sources,
+            project.web,
+            temperature,
+        );
         let value = soft(
             self.json(
                 StateKey::StrategyDraw(n),
@@ -268,7 +273,12 @@ impl Run<'_> {
             )
             .await,
         )?;
-        Ok(value.as_ref().and_then(read_draw))
+        // Web coupé : la recherche documentée n'est pas proposée (un vote
+        // pour elle ne compte pas).
+        Ok(value
+            .as_ref()
+            .and_then(read_draw)
+            .filter(|(strategy, _)| project.web || *strategy != Strategy::Research))
     }
 
     /// Stratégie : imposée (un seul tirage, pour les questions de cadrage,
@@ -283,6 +293,9 @@ impl Run<'_> {
         let mut chosen = if let Some(forced) = self.project().strategy {
             if !forced.available() {
                 return Err(Stop::Failed("strategyNotYet".into()));
+            }
+            if forced == Strategy::Research && !self.project().web {
+                return Err(Stop::Failed("webOff".into()));
             }
             let questions = if self.autonomous() {
                 Vec::new()
@@ -360,6 +373,21 @@ impl Run<'_> {
             self.warn("strategyNotYet").await;
             chosen.strategy = Strategy::Generic;
         }
+        if chosen.strategy == Strategy::Documents && self.material.sources.is_empty() {
+            // L'analyse de documents exige une source lisible. Imposée, ou
+            // des sources étaient données et aucune n'a pu être lue : échec.
+            // Choisie par le modèle sans rien de joint (texte collé dans la
+            // tâche) : stratégie générique.
+            let project = self.project();
+            let given = !(project.attachments.is_empty()
+                && project.links.is_empty()
+                && project.media.is_empty());
+            if given || project.strategy.is_some() {
+                return Err(Stop::Failed("noSources".into()));
+            }
+            self.warn("noSources").await;
+            chosen.strategy = Strategy::Generic;
+        }
         self.save(StateKey::Strategy, &chosen).await;
         self.emit(EventKind::StrategyChosen {
             strategy: chosen.strategy,
@@ -412,13 +440,13 @@ impl Run<'_> {
         let project = self.project();
         let framing_text =
             prompts::framing_block(&framing.questions, &framing.answers, self.autonomous());
+        let docs = self.docs_early();
         let mut feedback: Vec<String> = Vec::new();
         let mut last: Option<(Spec, Vec<&'static str>, bool)> = None;
         for attempt in 1..=3u8 {
             let call = prompts::spec_call(
                 &project.task,
-                &project.attachments,
-                self.attachment_room(),
+                &docs,
                 &project.app_language,
                 &framing_text,
                 &feedback,
@@ -492,11 +520,11 @@ impl Run<'_> {
     }
 
     /// La version directe se tente : longueur ≤ 4 000 mots (ou pas un texte
-    /// mesuré) et documents qui tiennent dans la place que le contexte du
-    /// modèle leur laisse ([`prompts::attachment_room`]).
+    /// mesuré) et sources qui tiennent dans la place que le contexte du
+    /// modèle leur laisse ([`prompts::attachment_room`]) : entières, ou
+    /// TOUTES leurs notes de lecture.
     pub(super) fn direct_fits(&self, spec: &Spec) -> bool {
-        spec.length_words.is_none_or(|n| n <= DIRECT_MAX_WORDS)
-            && !prompts::attachments_cut(&self.project().attachments, self.attachment_room())
+        spec.length_words.is_none_or(|n| n <= DIRECT_MAX_WORDS) && self.docs_for_direct().is_some()
     }
 
     /// Version directe (une requête, réflexion 8 000), puis les MÊMES
@@ -514,13 +542,15 @@ impl Run<'_> {
     ) -> Result<Option<Direct>, Stop> {
         self.phase(Phase::Build, true).await;
         let project = self.project();
-        let messages = prompts::direct_messages(
-            spec,
-            &project.task,
-            &project.attachments,
-            self.attachment_room(),
-            outline,
-        );
+        let docs = self.docs_for_direct().unwrap_or_default();
+        let rule = if docs.is_empty() {
+            ""
+        } else {
+            prompts::source_rule(self.strategy)
+        };
+        let messages = prompts::direct_messages(spec, &project.task, &docs, rule, outline);
+        // Sujet des sources du juge : le livrable entier.
+        let focus = format!("{} {}", project.task, spec.goal);
         let words = spec.length_words.unwrap_or(2_000);
         let Some(text) = self
             .write_version(
@@ -562,6 +592,8 @@ impl Run<'_> {
                 &doc,
                 &expect,
                 &questions,
+                &focus,
+                true,
             )
             .await?;
         self.emit(EventKind::BrickChecks {
@@ -595,6 +627,8 @@ impl Run<'_> {
                         &fixed,
                         &expect,
                         &questions,
+                        &focus,
+                        true,
                     )
                     .await?;
                 // Remarque du juge recopiée : signalée (non bloquante).
@@ -612,6 +646,9 @@ impl Run<'_> {
                 }
             }
         }
+        // Citation introuvable ou renvoi inconnu restés après la correction :
+        // réparés par programme (guillemets ou renvoi retirés, signalés).
+        let (mut doc, mut checks) = self.repaired(doc, checks, true);
         // Seuls des « non » de fond (ou une longueur très à côté) valent la
         // route par parties ; le reste est dit au rapport. Quelques
         // affirmations fausses seulement (≤ 5) : passe chirurgicale sur ces

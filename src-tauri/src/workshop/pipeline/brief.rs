@@ -4,14 +4,15 @@
 //! spécification ; registre GLOBAL (décisions et listes de toutes les parties
 //! faites) ; cartes complètes des parties dont elle dépend (réduites à leur
 //! résumé dès le premier niveau de condensation : le registre porte déjà
-//! listes et décisions) ; voisines ; critères ; interdits ; rappel de
-//! l'objectif.
+//! listes et décisions), puis les sources (documents entiers, ou notes de
+//! lecture choisies pour la partie) et leur règle d'emploi ; voisines ;
+//! critères ; interdits ; rappel de l'objectif.
 //!
 //! i18n-ignore (tout le fichier) : consignes au modèle, en anglais.
 
-use super::prompts::{attachments_block, form_rule, language_name, register_rule};
+use super::prompts::{form_rule, language_name, register_rule};
 use super::registry::Registry;
-use super::types::{Attachment, BrickKind, BrickPlan, Card, Spec};
+use super::types::{BrickKind, BrickPlan, Card, Spec};
 
 /// Une voisine : titre et but.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,9 +34,11 @@ pub struct Brief<'a> {
     pub inputs: Vec<(&'a str, &'a Card)>,
     pub before: Option<Neighbour>,
     pub after: Option<Neighbour>,
-    pub attachments: &'a [Attachment],
-    /// Caractères des pièces jointes (0 : aucune).
-    pub attachment_chars: usize,
+    /// Sources de la partie, déjà mises en forme (documents entiers entre
+    /// balises, ou notes de lecture choisies ; vide : aucune).
+    pub docs: &'a str,
+    /// Règle d'emploi des sources (`prompts::source_rule` ; vide : aucune).
+    pub rule: &'a str,
 }
 
 /// Carte en entrée ; `summary_only` : son résumé seul (condensation).
@@ -116,9 +119,15 @@ impl Brief<'_> {
                 out.push('\n');
             }
         }
-        let docs = attachments_block(self.attachments, self.attachment_chars);
-        if !docs.is_empty() {
-            out.push_str(&docs);
+        if !self.docs.is_empty() {
+            out.push_str(self.docs);
+            if !self.docs.ends_with('\n') {
+                out.push('\n');
+            }
+            if !self.rule.is_empty() {
+                out.push_str(self.rule);
+                out.push('\n');
+            }
         }
         out.push('\n');
 
@@ -167,6 +176,17 @@ impl Brief<'_> {
             "9. REMINDER\nNow write the section « {} » (about {} words) in {language}: {}",
             brick.title, brick.words, brick.goal
         ));
+        // La fin d'une consigne est la mieux lue : l'emploi des sources y est
+        // redit en une phrase.
+        if !self.docs.is_empty() && !self.rule.is_empty() {
+            out.push_str(
+                "\nName the studies, the years and the exact figures given by the material in \
+                 5; take no fact from memory.",
+            );
+            if self.rule.contains("[n]") {
+                out.push_str(" Follow each fact with the reference [n] of its source.");
+            }
+        }
         out
     }
 }
@@ -200,8 +220,8 @@ mod tests {
                 goal: "Traiter".into(),
             }),
             after: None,
-            attachments: &[],
-            attachment_chars: 0,
+            docs: "",
+            rule: "",
         }
         .render();
         let order = [

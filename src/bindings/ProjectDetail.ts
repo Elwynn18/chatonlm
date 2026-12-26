@@ -2,6 +2,7 @@
 import type { PendingQuestion } from "./PendingQuestion";
 import type { ProjectSummary } from "./ProjectSummary";
 import type { Report } from "./Report";
+import type { WorkshopLink } from "./WorkshopLink";
 
 /**
  * Projet complet (commande `workshop_get`).
@@ -10,7 +11,15 @@ export type ProjectDetail = { project: ProjectSummary, task: string,
 /**
  * Noms des pièces jointes, dans l'ordre.
  */
-attachments: Array<string>, question: PendingQuestion | null, 
+attachments: Array<string>, 
+/**
+ * Liens donnés à la création, dans l'ordre.
+ */
+links: Array<WorkshopLink>, 
+/**
+ * Noms des fichiers audio ou vidéo joints, dans l'ordre.
+ */
+media: Array<string>, question: PendingQuestion | null, 
 /**
  * Dernier numéro d'événement (0 : aucun).
  */

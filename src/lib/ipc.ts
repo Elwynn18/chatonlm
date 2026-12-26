@@ -115,6 +115,8 @@ import type { WorkshopPart } from "@/bindings/WorkshopPart";
 import type { WorkshopPartSummary } from "@/bindings/WorkshopPartSummary";
 import type { WorkshopSettings } from "@/bindings/WorkshopSettings";
 import type { WorkshopSettingsPatch } from "@/bindings/WorkshopSettingsPatch";
+import type { WorkshopSource } from "@/bindings/WorkshopSource";
+import type { WorkshopSourceKind } from "@/bindings/WorkshopSourceKind";
 import type { WorkshopSpec } from "@/bindings/WorkshopSpec";
 
 /** Problème rencontré à l'ouverture de la base au démarrage, ou null. */
@@ -1303,6 +1305,32 @@ export function workshopOpenFolder(id: number): Promise<void> {
 /** Ouvre le livrable avec l'application par défaut (refusé avant la livraison). */
 export function workshopOpenFile(id: number): Promise<void> {
   return invoke<void>("workshop_open_file", { id });
+}
+
+/**
+ * Nature proposée d'un lien : « media » (vidéo ou audio connus, à
+ * transcrire), sinon « page ». Refus (texte traduit par le moteur) si ce
+ * n'est pas une adresse http(s). Sans réseau.
+ */
+export function workshopLinkKind(url: string): Promise<WorkshopSourceKind> {
+  return invoke<WorkshopSourceKind>("workshop_link_kind", { url });
+}
+
+/**
+ * Extensions des fichiers audio et vidéo qu'un projet sait transcrire
+ * (minuscules, sans point).
+ */
+export function workshopMediaExtensions(): Promise<string[]> {
+  return invoke<string[]>("workshop_media_extensions");
+}
+
+/**
+ * Sources lues d'un projet, par numéro : pièces jointes en texte, puis
+ * liens, médias et pages trouvées une fois lus (une source en échec n'y
+ * est pas : événement `sourceFailed` du journal).
+ */
+export function workshopSources(id: number): Promise<WorkshopSource[]> {
+  return invoke<WorkshopSource[]>("workshop_sources", { id });
 }
 
 /** Spécification retenue (critères numérotés), ou `null` avant. */

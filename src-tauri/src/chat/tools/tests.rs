@@ -65,7 +65,7 @@ async fn run(
 
 /// Réponse du faux site.
 #[derive(Clone)]
-struct Reply {
+pub(crate) struct Reply {
     status: u16,
     headers: Vec<(&'static str, String)>,
     body: Vec<u8>,
@@ -76,7 +76,7 @@ struct Reply {
 }
 
 impl Reply {
-    fn html(body: &str) -> Reply {
+    pub(crate) fn html(body: &str) -> Reply {
         Reply {
             status: 200,
             headers: vec![("content-type", "text/html; charset=utf-8".into())],
@@ -84,6 +84,18 @@ impl Reply {
             delay: Duration::ZERO,
             chunked: false,
         }
+    }
+
+    /// La même réponse, avec ce statut.
+    pub(crate) fn with_status(mut self, status: u16) -> Reply {
+        self.status = status;
+        self
+    }
+
+    /// La même réponse, après ce délai.
+    pub(crate) fn delayed(mut self, delay: Duration) -> Reply {
+        self.delay = delay;
+        self
     }
 
     fn redirect(location: &str) -> Reply {
@@ -97,10 +109,11 @@ impl Reply {
     }
 }
 
-/// Faux site HTTP/1.1 sur la boucle locale : une réponse par chemin.
-struct Site {
-    addr: SocketAddr,
-    hits: Arc<AtomicUsize>,
+/// Faux site HTTP/1.1 sur la boucle locale : une réponse par chemin (aussi
+/// pour les essais des outils de l'Atelier).
+pub(crate) struct Site {
+    pub(crate) addr: SocketAddr,
+    pub(crate) hits: Arc<AtomicUsize>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -111,7 +124,7 @@ impl Drop for Site {
 }
 
 impl Site {
-    async fn start(route: impl Fn(&str) -> Reply + Send + Sync + 'static) -> Site {
+    pub(crate) async fn start(route: impl Fn(&str) -> Reply + Send + Sync + 'static) -> Site {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let hits = Arc::new(AtomicUsize::new(0));
@@ -170,12 +183,12 @@ impl Site {
         Site { addr, hits, task }
     }
 
-    fn url(&self, path: &str) -> String {
+    pub(crate) fn url(&self, path: &str) -> String {
         format!("http://site.test:{}{path}", self.addr.port())
     }
 
     /// Règles : `site.test` est ce faux site, et lui seul est permis.
-    fn policy(&self) -> Policy {
+    pub(crate) fn policy(&self) -> Policy {
         Policy::testing(
             &[("site.test", IpAddr::V4(Ipv4Addr::LOCALHOST))],
             &[self.addr],
@@ -917,6 +930,17 @@ fn pages_become_text() {
     assert_eq!(page::html(&many, &base).links.len(), page::MAX_LINKS);
     let long = page::plain(&"word ".repeat(20_000));
     assert_eq!(long.text.chars().count(), page::MAX_TEXT);
+    assert!(long.truncated);
+    // Borne au choix de l'appelant ; le drapeau dit si elle a coupé.
+    let whole = page::plain_capped(&"word ".repeat(20_000), 200_000);
+    assert_eq!(
+        (whole.text.chars().count(), whole.truncated),
+        (99_999, false)
+    );
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let cut = page::html_capped("<p>é</p>".repeat(50).as_str(), &base, &stop, 20);
+    assert_eq!((cut.text.chars().count(), cut.truncated), (20, true));
+    assert!(!page::html("<p>court</p>", &base).truncated);
     // Rien de lisible : un texte vide, jamais une erreur.
     assert_eq!(page::html("<", &base).text, "<");
     // Éléments sautés, toutes casses : jusqu'à leur balise fermante.
@@ -994,6 +1018,9 @@ async fn a_hostile_page_is_read_under_the_tool_delay_and_can_be_stopped() {
 async fn the_engine_reads_public_pages_with_the_same_guard() {
     let site = Site::start(|path| match path {
         "/page" => Reply::html("<title>Guide</title><p>Semer en mars.</p>"),
+        // 120 000 et 250 000 caractères de texte.
+        "/long" => Reply::html(&format!("<p>{}</p>", "mot ".repeat(30_000))),
+        "/huge" => Reply::html(&format!("<p>{}</p>", "mot ".repeat(62_500))),
         "/local" => Reply::redirect("http://127.0.0.1:9/secret"),
         "/slow" => Reply {
             delay: Duration::from_secs(30),
@@ -1011,6 +1038,26 @@ async fn the_engine_reads_public_pages_with_the_same_guard() {
     let page = read(site.url("/page"), FETCH_TIMEOUT).await.unwrap();
     assert_eq!(page.title, "Guide");
     assert!(page.text.contains("Semer en mars."), "{page:?}");
+    assert!(!page.truncated);
+    // Une page longue est lue en entier (la borne de 40 000 caractères est
+    // celle d'une conversation) ; au-delà de la borne de l'Atelier, le texte
+    // est coupé et le drapeau le dit.
+    let long = read(site.url("/long"), FETCH_TIMEOUT).await.unwrap();
+    assert_eq!(
+        (long.text.chars().count(), long.truncated),
+        (119_999, false)
+    );
+    let huge = read(site.url("/huge"), FETCH_TIMEOUT).await.unwrap();
+    assert_eq!(
+        (huge.text.chars().count(), huge.truncated),
+        (READ_PAGE_MAX_TEXT, true)
+    );
+    // Une conversation garde sa borne.
+    let chat = fetch::fetch(&policy, &site.url("/long")).await.unwrap();
+    assert_eq!(
+        (chat.text.chars().count(), chat.truncated),
+        (page::MAX_TEXT, true)
+    );
     assert_eq!(
         read(site.url("/local"), FETCH_TIMEOUT).await,
         Err(ReadPageError::Fetch(FetchError::NotPublic))

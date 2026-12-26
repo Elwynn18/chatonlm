@@ -2,7 +2,9 @@
 //! d'un projet) et le socle (base, file, commandes). Contrat :
 //! `.tools/research/111-lot2-contrat.md`. Écrits par le pipeline, recopiés à
 //! l'identique par le socle ; tout changement est noté dans
-//! `.tools/research/111-lot2-notes.md`.
+//! `.tools/research/111-lot2-notes.md`. Lot 4 (sources : liens, médias,
+//! recherche web, lecture par notes) : contrat
+//! `.tools/research/113-lot4-contrat.md` § 1.1, journal `113-lot4-notes.md`.
 //!
 //! Le moteur ne produit que des codes et des données : aucun texte
 //! d'interface ici (la page traduit, lot 3). Les types lus par la page
@@ -13,9 +15,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// Façon de mener un projet (gabarit). Ce lot ne sait mener que
-/// [`Strategy::Generic`] et [`Strategy::LongForm`] ; les trois autres
-/// arrivent aux lots 4 et 5 (refusées d'ici là : « pas encore »).
+/// Façon de mener un projet (gabarit). [`Strategy::Code`] arrive au lot 5
+/// (refusée d'ici là : « pas encore »).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum Strategy {
@@ -29,7 +30,7 @@ pub enum Strategy {
 impl Strategy {
     /// Ce lot sait la mener.
     pub fn available(self) -> bool {
-        matches!(self, Strategy::Generic | Strategy::LongForm)
+        !matches!(self, Strategy::Code)
     }
 }
 
@@ -293,6 +294,34 @@ pub enum Activity {
     FixingSentences {
         id: u32,
     },
+    /// Collecte : transcription d'une vidéo ou d'un fichier audio ou vidéo.
+    Transcribing {
+        name: String,
+    },
+    /// Lecture d'une page (lien donné, ou page trouvée par la recherche).
+    ReadingPage {
+        url: String,
+    },
+    /// Recherche documentée : questions de recherche et leurs requêtes.
+    WritingQuestions,
+    /// Recherche web, requête `n` sur `total`.
+    Searching {
+        n: u32,
+        total: u32,
+    },
+    /// Lecture par notes : source `source`, morceau `chunk` sur `chunks`
+    /// (numérotés de 1).
+    ReadingSource {
+        source: u32,
+        chunk: u32,
+        chunks: u32,
+    },
+    /// Requête de complément des notes d'un morceau (noms et années du
+    /// passage absents de ses notes).
+    CompletingNotes {
+        source: u32,
+        chunk: u32,
+    },
     Assembling,
     CheckingWhole,
     /// Relecture de la langue du livrable, passage `block` (0 : le premier).
@@ -390,6 +419,18 @@ pub enum EventKind {
     /// socle dans `yield_to_user`).
     Yielding,
     Resumed,
+    /// Une source est prête (pièce collectée ou page lue par la recherche) :
+    /// texte sauvé, fichier écrit dans `.atelier/sources/`.
+    SourceReady {
+        source: SourceInfo,
+    },
+    /// Une source n'a pas pu être lue ou transcrite (`code` : celui de
+    /// [`super::tools::ToolError`]) ; le projet continue sans elle.
+    SourceFailed {
+        name: String,
+        kind: SourceKind,
+        code: String,
+    },
     /// Avertissements du modèle retenu : codes de
     /// `engine::auto::ModelWarning` tels que sérialisés (`tooSmall`,
     /// `small`, `smallContext`, `noThinking`, `unknownSize` ; ce type ne
@@ -400,11 +441,14 @@ pub enum EventKind {
     },
     /// Avertissement sans arrêt (code : `strategyNotYet`, `planBestOfThree`,
     /// `specBestOfThree`, `registryCondensed`, `registryConflict`,
-    /// `judgeUnavailable`, `attachmentsCut`, `lengthCapped`, `modelRetry`…).
+    /// `judgeUnavailable`, `attachmentsCut`, `lengthCapped`, `modelRetry` ;
+    /// lot 4 : `sourceFailed`, `pageSkipped`, `searchFailed`, `quotesDropped`,
+    /// `notesCapped`, `fewSources`…).
     Warning {
         code: String,
     },
-    /// Erreur qui arrête le projet (code stable).
+    /// Erreur qui arrête le projet (code stable ; lot 4 : `webOff`,
+    /// `webDenied`, `noSources`).
     Error {
         code: String,
     },
@@ -433,6 +477,77 @@ pub struct Attachment {
     pub text: String,
 }
 
+/// Nature d'une source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "WorkshopSourceKind")]
+pub enum SourceKind {
+    /// Pièce jointe en texte.
+    File,
+    /// Page web (lien donné, ou trouvée par la recherche).
+    Page,
+    /// Vidéo (adresse) ou fichier audio ou vidéo, transcrit.
+    Media,
+}
+
+/// Lien donné par l'utilisateur à la création (`kind` : `Page` ou `Media`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "WorkshopLink")]
+pub struct Link {
+    pub url: String,
+    pub kind: SourceKind,
+}
+
+/// Fichier audio ou vidéo joint (chemin absolu gardé par le socle).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaFile {
+    pub name: String,
+    pub path: String,
+}
+
+/// Une source et son texte (état reprenable, [`StateKey::Source`]). Les
+/// pièces jointes en texte sont les sources 1…k, dans l'ordre ; viennent
+/// ensuite les liens et médias collectés, puis les pages trouvées par la
+/// recherche.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Source {
+    /// Numéro (1…), celui des renvois `[n]`.
+    pub n: u32,
+    pub kind: SourceKind,
+    /// Nom de fichier, ou titre de la page ou de la vidéo.
+    pub name: String,
+    pub url: Option<String>,
+    pub text: String,
+}
+
+impl Source {
+    /// Ce que la page en montre (sans le texte).
+    pub fn info(&self) -> SourceInfo {
+        SourceInfo {
+            n: self.n,
+            kind: self.kind,
+            name: self.name.clone(),
+            url: self.url.clone(),
+            chars: u32::try_from(self.text.chars().count()).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+/// Une source, sans son texte (événements, rapport, page).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "WorkshopSource", export)]
+pub struct SourceInfo {
+    pub n: u32,
+    pub kind: SourceKind,
+    pub name: String,
+    pub url: Option<String>,
+    pub chars: u32,
+}
+
 /// Ce que le pipeline sait du projet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -449,6 +564,15 @@ pub struct ProjectInfo {
     pub app_language: String,
     /// Dossier du projet (livraison).
     pub dir: PathBuf,
+    /// Liens donnés par l'utilisateur à la création (pages, vidéos).
+    #[serde(default)]
+    pub links: Vec<Link>,
+    /// Fichiers audio ou vidéo joints.
+    #[serde(default)]
+    pub media: Vec<MediaFile>,
+    /// Réglage `workshop_web` lu au lancement : la recherche web est permise.
+    #[serde(default)]
+    pub web: bool,
 }
 
 /// Clé d'un état reprenable ([`super::host::Host::save`]). Le socle la
@@ -509,6 +633,26 @@ pub enum StateKey {
     /// Avertissements à garder pour le rapport (codes : `lengthCapped`,
     /// `specBestOfThree`…), notés au fil du projet.
     Notes,
+    /// Une source et son texte ([`Source`], numéro 1…) : lien ou média
+    /// collecté, page lue par la recherche. Les pièces jointes en texte n'y
+    /// sont pas (elles sont dans [`ProjectInfo`]).
+    Source(u32),
+    /// Collecte finie (numéros des sources collectées).
+    Collected,
+    /// Questions de recherche et leurs requêtes.
+    Questions,
+    /// Résultats de la requête n° `n` (1…).
+    Search(u32),
+    /// Pages retenues et lues par la recherche (numéros des sources, pages
+    /// sautées).
+    Found,
+    /// Notes brutes d'un morceau d'une source (réponse du modèle ; `chunk`
+    /// de 1 ; un morceau recoupé : `chunk * 1000 + 1` et `chunk * 1000 + 2`).
+    Reading { source: u32, chunk: u32 },
+    /// Requête de complément d'un morceau.
+    ReadingMore { source: u32, chunk: u32 },
+    /// Notes vérifiées d'une source.
+    SourceNotes(u32),
 }
 
 impl StateKey {
@@ -538,6 +682,14 @@ impl StateKey {
             StateKey::Report => "report".into(),
             StateKey::Delivered => "delivered".into(),
             StateKey::Notes => "notes".into(),
+            StateKey::Source(n) => format!("source:{n}"),
+            StateKey::Collected => "collected".into(),
+            StateKey::Questions => "questions".into(),
+            StateKey::Search(n) => format!("search:{n}"),
+            StateKey::Found => "found".into(),
+            StateKey::Reading { source, chunk } => format!("reading:{source}:{chunk}"),
+            StateKey::ReadingMore { source, chunk } => format!("readingMore:{source}:{chunk}"),
+            StateKey::SourceNotes(n) => format!("sourceNotes:{n}"),
         }
     }
 }
@@ -564,6 +716,34 @@ pub struct BrickReport {
     pub words: u32,
     /// Vérifications de la version gardée.
     pub checks: Vec<Check>,
+}
+
+/// Une source dans le rapport.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "WorkshopSourceReport")]
+pub struct SourceReport {
+    pub n: u32,
+    pub kind: SourceKind,
+    pub name: String,
+    pub url: Option<String>,
+    pub chars: u32,
+    /// Morceaux lus par notes (0 : source montrée entière, sans lecture).
+    pub chunks: u32,
+    /// Notes gardées.
+    pub notes: u32,
+    /// Notes dont la citation, introuvable dans le passage, a été retirée.
+    pub quotes_dropped: u32,
+    /// Couverture de la lecture par notes : noms propres et années relevés
+    /// dans les passages lus…
+    #[serde(default)]
+    pub landmarks: u32,
+    /// … et ceux qu'aucune note ne reprend (jamais bloquant).
+    #[serde(default)]
+    pub landmarks_missing: u32,
+    /// Citée par le livrable (renvoi `[n]`, ou citation retrouvée dans son
+    /// texte).
+    pub cited: bool,
 }
 
 /// Rapport de vérification (sauvé sous [`StateKey::Report`] ; la page le
@@ -611,4 +791,27 @@ pub struct Report {
     /// garde alors son texte).
     #[serde(default)]
     pub proofread_rejected: u32,
+    /// Sources du projet (pièces jointes, liens, médias, pages trouvées).
+    #[serde(default)]
+    pub sources: Vec<SourceReport>,
+    /// Passages entre guillemets du livrable cherchés dans les sources.
+    #[serde(default)]
+    pub quotes_checked: u32,
+    /// Ceux retrouvés mot pour mot.
+    #[serde(default)]
+    pub quotes_found: u32,
+    /// Nombres du livrable cherchés dans les sources.
+    #[serde(default)]
+    pub figures_checked: u32,
+    /// Ceux absents de toutes les sources (non bloquant).
+    #[serde(default)]
+    pub figures_missing: u32,
+    /// Les sources ont été lues par notes (trop longues pour les consignes).
+    #[serde(default)]
+    pub read_by_notes: bool,
+    /// Sources données par l'utilisateur (liens, médias) qui n'ont pas pu
+    /// être lues ou transcrites : leur nom (adresse, nom du fichier). Le
+    /// travail s'est fait sans elles (avertissement `sourceFailed`).
+    #[serde(default)]
+    pub sources_failed: Vec<String>,
 }

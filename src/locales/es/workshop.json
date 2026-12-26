@@ -62,7 +62,7 @@
       "one": "{count} documento como máximo",
       "other": "{count} documentos como máximo"
     },
-    "drop": "Suelta tus documentos para adjuntarlos",
+    "drop": "Suelta tus documentos o archivos de audio o vídeo para adjuntarlos",
     "model": "Modelo",
     "modelAuto": "Auto",
     "modelChecking": "Comprobando el modelo…",
@@ -84,7 +84,35 @@
     "folderPlaceholder": "Automático: según su tema",
     "folderIn": "Se crea en {dir}",
     "create": "Lanzar el proyecto",
-    "creating": "Lanzando…"
+    "creating": "Lanzando…",
+    "attachMedia": "Añadir audio o vídeo",
+    "mediaHint": "Los archivos de audio y vídeo se transcriben en este ordenador y luego se leen como fuentes.",
+    "mediaList": "Archivos de audio y vídeo",
+    "mediaPickError": "No se pudo elegir el archivo: {message}",
+    "notMedia": "{name} no es un archivo de audio o vídeo que el Taller pueda transcribir.",
+    "tooManyMedia": {
+      "one": "{count} archivo de audio o vídeo como máximo",
+      "other": "{count} archivos de audio o vídeo como máximo"
+    },
+    "link": "Añadir un enlace",
+    "linkPlaceholder": "https://… (una página web o un vídeo)",
+    "linkAdd": "Añadir",
+    "linkHint": "Una página web se lee; un vídeo se transcribe. Cambia el tipo si el Taller no acertó.",
+    "linksList": "Enlaces",
+    "linkKind": "Tipo de {url}",
+    "linkKinds": {
+      "page": "Página web",
+      "media": "Vídeo o audio"
+    },
+    "removeLink": "Quitar {url}",
+    "linkDuplicate": "Este enlace ya está en la lista.",
+    "tooManyLinks": {
+      "one": "{count} enlace como máximo",
+      "other": "{count} enlaces como máximo"
+    },
+    "researchWebOff": "{strategy} (la búsqueda web está desactivada)",
+    "researchWebOffHint": "La investigación documentada necesita la web: activa «Búsqueda web» en la configuración del Taller para usarla.",
+    "documentsNeedSource": "El análisis de documentos necesita al menos una fuente: adjunta un documento, un archivo de audio o vídeo, o añade un enlace."
   },
   "states": {
     "queued": "En cola",
@@ -151,7 +179,53 @@
     "deleteKeep": "Conservar los archivos",
     "deleteFiles": "Eliminar también los archivos",
     "task": "Tarea",
-    "attachments": "Adjuntos: {names}"
+    "attachments": "Adjuntos: {names}",
+    "links": "Enlaces: {names}",
+    "media": "Audio y vídeo: {names}"
+  },
+  "sources": {
+    "title": "Fuentes",
+    "number": "Fuente {number}",
+    "kinds": {
+      "file": "Documento",
+      "page": "Página web",
+      "media": "Audio o vídeo"
+    },
+    "chars": {
+      "one": "{count} carácter",
+      "other": "{count} caracteres"
+    },
+    "pending": "Aún sin leer",
+    "notRead": "Sin leer",
+    "failed": "No se pudo usar",
+    "getDictationModel": "Instalar un modelo de dictado",
+    "failures": {
+      "timeout": "El sitio tardó demasiado en responder.",
+      "blocked": "El sitio no se dejó leer.",
+      "notFound": "La página no existe (o ya no existe).",
+      "tooLarge": "La página es demasiado grande para leerla.",
+      "empty": "No se pudo leer ningún texto.",
+      "io": "No se pudo acceder al sitio.",
+      "webOff": "La búsqueda web está desactivada en la configuración del Taller.",
+      "search": "La búsqueda web falló.",
+      "generic": "No se pudo leer.",
+      "transcription": {
+        "noModel": "No hay ningún modelo de dictado instalado, así que no se puede transcribir nada.",
+        "modelNotInstalled": "El modelo de dictado elegido para las transcripciones ya no está instalado.",
+        "unsupported": "Este ordenador no puede hacer la transcripción.",
+        "cannotOpen": "No se pudo abrir el archivo.",
+        "unsupportedFormat": "Este formato de archivo no se puede transcribir.",
+        "unsupportedCodec": "El audio de este archivo está en un formato que no se puede leer.",
+        "noAudioTrack": "Este archivo no tiene sonido que transcribir.",
+        "damaged": "El archivo está dañado.",
+        "tooLong": "La grabación es demasiado larga para transcribirla.",
+        "tooLarge": "El archivo es demasiado grande para transcribirlo.",
+        "fetch": "No se pudo descargar el vídeo.",
+        "noSpeech": "No se oyó ninguna voz.",
+        "cancelled": "Su transcripción se detuvo.",
+        "generic": "La transcripción falló."
+      }
+    }
   },
   "plan": {
     "title": "Plan",
@@ -209,7 +283,13 @@
     "assembling": "Ensamblando las partes…",
     "checkingWhole": "Revisando el documento entero…",
     "proofreading": "Revisando el idioma (pasaje {number})…",
-    "delivering": "Escribiendo los archivos en la carpeta del proyecto…"
+    "delivering": "Escribiendo los archivos en la carpeta del proyecto…",
+    "transcribing": "Transcribiendo «{name}»…",
+    "readingPage": "Leyendo {url}…",
+    "writingQuestions": "Escribiendo las preguntas de investigación…",
+    "searching": "Buscando en la web (búsqueda {n} de {total})…",
+    "readingSource": "Leyendo la fuente {source} y tomando notas (pasaje {chunk} de {chunks})…",
+    "completingNotes": "Completando las notas de la fuente {source} (pasaje {chunk})…"
   },
   "engines": {
     "image": "al motor de imágenes",
@@ -274,7 +354,9 @@
     "model": "Modelo: {model}.",
     "modelWarnings": "Modelo: {model}. {warnings}",
     "finishedDone": "Proyecto terminado.",
-    "finishedFailed": "Proyecto fallido."
+    "finishedFailed": "Proyecto fallido.",
+    "sourceReady": "Fuente {number} lista: {name}.",
+    "sourceFailed": "Fuente no utilizable: {name}. {reason}"
   },
   "needYou": {
     "banner": "Te necesito",
@@ -319,7 +401,9 @@
         "generic": "Usar una herramienta"
       },
       "allow": "Permitir",
-      "deny": "No permitir"
+      "deny": "No permitir",
+      "searchHint": "El proyecto quiere hacer estas búsquedas y leer las páginas que encuentre. Si no las permites, se detiene: la investigación documentada no se puede hacer sin la web.",
+      "queries": "Búsquedas por hacer"
     }
   },
   "report": {
@@ -357,7 +441,28 @@
     "warnings": "Por el camino",
     "proofread": "Revisión del idioma: {blocks} pasajes revisados, {changed} corregidos, {rejected} correcciones descartadas.",
     "parts": "Partes",
-    "fixed": "corregida"
+    "fixed": "corregida",
+    "sources": "Fuentes",
+    "cited": "citada",
+    "notCited": "no citada",
+    "sourceWhole": "dada entera al modelo",
+    "sourcePassages": {
+      "one": "leída por notas, en {count} pasaje",
+      "other": "leída por notas, en {count} pasajes"
+    },
+    "sourceNotes": {
+      "one": "{count} nota",
+      "other": "{count} notas"
+    },
+    "sourceQuotesDropped": {
+      "one": "{count} cita quitada de las notas (no estaba en su pasaje)",
+      "other": "{count} citas quitadas de las notas (no estaban en su pasaje)"
+    },
+    "sourceCoverage": "{missing} de sus {total} nombres y años no aparecen en ninguna nota",
+    "quotes": "Pasajes entre comillas buscados en las fuentes: {checked}; encontrados palabra por palabra: {found}.",
+    "figures": "Números buscados en las fuentes: {checked}; ausentes de todas las fuentes: {missing}.",
+    "readByNotes": "Las fuentes eran demasiado largas para darlas enteras al modelo: las leyó pasaje a pasaje y trabajó con sus notas.",
+    "sourcesFailed": "Fuentes que no se pudieron leer ni transcribir (el trabajo se hizo sin ellas):"
   },
   "checks": {
     "criterion": "Criterio {id}",
@@ -376,7 +481,13 @@
       "copiedRemark": "Observación del juez copiada en el texto",
       "contradiction": "Contradicción entre partes",
       "contradictions": "Contradicciones entre partes",
-      "generic": "Control del programa"
+      "generic": "Control del programa",
+      "quote": "Cita que no está palabra por palabra en las fuentes",
+      "citation": "Referencia a una fuente que no existe",
+      "uncited": "Ninguna referencia a una fuente",
+      "figure": "Número ausente de las fuentes",
+      "quoteRemoved": "Comillas quitadas: el pasaje no está en las fuentes",
+      "citationRemoved": "Referencia quitada: esa fuente no existe"
     },
     "units": {
       "words": {
@@ -441,7 +552,17 @@
     "proofreadRejected": "Se descartó una corrección del idioma: cambiaba demasiado.",
     "surgeryNotFound": "No se encontró en el texto una frase por corregir.",
     "surgeryRejected": "Una corrección de frases iba demasiado lejos: se conservó el texto.",
-    "generic": "Pasó algo inesperado; el proyecto siguió."
+    "generic": "Pasó algo inesperado; el proyecto siguió.",
+    "sourceFailed": "Una fuente no se pudo leer ni transcribir: el proyecto siguió sin ella.",
+    "pageSkipped": "Una página encontrada por la búsqueda no se pudo leer: se saltó.",
+    "pageCut": "Una página era demasiado larga: solo se leyeron sus primeros 200 000 caracteres.",
+    "searchFailed": "Una búsqueda web falló: el proyecto siguió con las demás.",
+    "fewSources": "Se pudieron leer pocas páginas: la investigación se apoya en menos de cuatro.",
+    "quotesDropped": "Algunas citas anotadas al leer no estaban en su pasaje: se quitaron de las notas.",
+    "notesCapped": "Un pasaje tenía más datos de los que caben en las notas: puede que falten algunos.",
+    "readingFailed": "Un pasaje de una fuente no se pudo leer en notas.",
+    "questionsFallback": "Las preguntas de investigación eran ilegibles: la propia tarea sirvió de búsqueda.",
+    "noSources": "Se eligió el análisis de documentos sin adjuntar nada: se usó la estrategia genérica."
   },
   "errors": {
     "strategyNotYet": "Este tipo de proyecto todavía no está disponible.",
@@ -460,6 +581,9 @@
     "engine": "El motor de los modelos dejó de funcionar.",
     "connection": "Se perdió la conexión con el modelo.",
     "account": "La cuenta en la nube rechazó la petición.",
-    "unknown": "Algo salió mal."
+    "unknown": "Algo salió mal.",
+    "webOff": "La investigación documentada necesita la web, y la búsqueda web está desactivada en la configuración del Taller.",
+    "webDenied": "No se permitieron las búsquedas web: la investigación documentada no se puede hacer sin ellas.",
+    "noSources": "No se pudo leer ninguna fuente: el proyecto no tenía con qué trabajar."
   }
 }

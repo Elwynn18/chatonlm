@@ -1,7 +1,15 @@
-//! Pipeline d'un projet de l'Atelier (lot 2) : de la tâche au livrable,
-//! contre le socle ([`Host`]) et le modèle ([`Model`]). Contrat :
-//! `.tools/research/111-lot2-contrat.md` (partie P) ; conception
+//! Pipeline d'un projet de l'Atelier (lots 2 et 4) : de la tâche au
+//! livrable, contre le socle ([`Host`]), le modèle ([`Model`]) et les outils
+//! ([`Tools`]). Contrats : `.tools/research/111-lot2-contrat.md` (partie P),
+//! `113-lot4-contrat.md` (sources) ; conception
 //! `109-moteur-taches-conception.md` (§ 0 bis prime).
+//!
+//! Sources (lot 4) : [`collect`] lit les liens et transcrit les médias AVANT
+//! le modèle de texte ; [`run`] relit ces sources, cherche et lit des pages
+//! en recherche documentée (`research.rs`), montre les sources entières aux
+//! consignes quand elles tiennent, sinon les lit par notes (`reading.rs`,
+//! `notes.rs`) ; citations, nombres et renvois vérifiés par programme
+//! (`citations.rs`).
 //!
 //! Déroulé : stratégie (3 tirages, réflexion coupée) → cadrage (questions,
 //! ou hypothèses en Autonome) → spécification qui tranche → version directe
@@ -26,18 +34,24 @@
 
 pub mod host;
 pub mod model;
+pub mod tools;
 pub mod types;
 
 mod brief;
 mod build;
 mod checks;
+mod citations;
 mod finish;
 mod flow;
 mod language_pass;
 mod measure;
+mod notes;
 mod plan;
 mod prompts;
+mod reading;
 mod registry;
+mod research;
+mod sources;
 mod surgery;
 mod text;
 
@@ -57,8 +71,10 @@ use crate::inference::Message;
 pub(crate) use build::{BrickRecord, body_words, read_split};
 pub use host::Host;
 pub use model::Model;
+pub use sources::collect;
 pub(crate) use text::words;
-use types::{Activity, Autonomy, EventKind, Phase, ProjectState, StateKey};
+pub use tools::Tools;
+use types::{Activity, Autonomy, EventKind, Phase, ProjectState, StateKey, Strategy};
 
 /// Fin d'un passage du pipeline.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,9 +117,11 @@ impl From<AgentError> for Stop {
 }
 
 /// Mène le projet de `host` avec `model` jusqu'au livrable, ou jusqu'à un
-/// arrêt. Reprend là où un passage précédent s'est arrêté.
-pub async fn run(host: &dyn Host, model: &dyn Model) -> RunEnd {
-    let run = Run::new(host, model);
+/// arrêt. Reprend là où un passage précédent s'est arrêté. Relit les sources
+/// sauvées par [`collect`] sans supposer qu'elle a tourné (absentes :
+/// aucune) ; `tools` sert à la recherche documentée.
+pub async fn run(host: &dyn Host, model: &dyn Model, tools: &dyn Tools) -> RunEnd {
+    let mut run = Run::new(host, model, tools);
     match run.all().await {
         Ok(file) => {
             run.emit(EventKind::Finished {
@@ -134,26 +152,31 @@ pub async fn run(host: &dyn Host, model: &dyn Model) -> RunEnd {
 struct Run<'a> {
     host: &'a dyn Host,
     model: &'a dyn Model,
+    tools: &'a dyn Tools,
     cancel: CancellationToken,
-    /// Tâche et documents de l'utilisateur : ses propres mots ne sont jamais
-    /// « internes au moteur ».
+    /// Tâche et sources du projet : leurs mots ne sont jamais « internes au
+    /// moteur » (refait quand les sources changent,
+    /// [`Run::set_sources`]).
     allowed: String,
+    /// Sources du projet et ce que les consignes en montrent.
+    material: sources::Material,
+    /// Stratégie retenue (générique tant qu'elle n'est pas choisie).
+    strategy: Strategy,
 }
 
 impl<'a> Run<'a> {
-    fn new(host: &'a dyn Host, model: &'a dyn Model) -> Self {
-        let project = host.project();
-        let mut allowed = format!("{}\n{}", project.title, project.task);
-        for attachment in &project.attachments {
-            allowed.push('\n');
-            allowed.push_str(&attachment.text);
-        }
-        Run {
+    fn new(host: &'a dyn Host, model: &'a dyn Model, tools: &'a dyn Tools) -> Self {
+        let mut run = Run {
             host,
             model,
+            tools,
             cancel: host.cancelled(),
-            allowed,
-        }
+            allowed: String::new(),
+            material: sources::Material::default(),
+            strategy: Strategy::Generic,
+        };
+        run.set_sources(sources::attached(host.project()));
+        run
     }
 
     fn project(&self) -> &types::ProjectInfo {
@@ -197,9 +220,10 @@ impl<'a> Run<'a> {
         prompts::attachment_room(self.model.context())
     }
 
-    /// Les pièces jointes ne tiennent pas entières dans les consignes.
+    /// Des sources ont été coupées dans les consignes (trop longues, et la
+    /// lecture par notes n'a rien donné).
     fn attachments_cut(&self) -> bool {
-        prompts::attachments_cut(&self.project().attachments, self.attachment_room())
+        self.material.cut
     }
 
     /// Avant un nouvel essai après une erreur passagère : vrai s'il faut
@@ -346,18 +370,24 @@ impl<'a> Run<'a> {
     }
 
     /// Tout le projet ; rend le livrable.
-    async fn all(&self) -> Result<String, Stop> {
+    async fn all(&mut self) -> Result<String, Stop> {
         if let Some(file) = self.load::<String>(StateKey::Delivered).await {
             return Ok(file);
         }
-        if self.attachments_cut() {
-            // Documents coupés dans les consignes : dit tel quel (événement,
-            // rapport : `documents` non vérifiés en entier).
-            self.warn("attachmentsCut").await;
-        }
+        self.load_sources().await;
         let chosen = self.strategy().await?;
+        self.strategy = chosen.strategy;
         let framing = self.framing(&chosen).await?;
         let mut spec = self.spec(chosen.strategy, &framing).await?;
+        if chosen.strategy == Strategy::Research {
+            // Questions, accord, recherche, lecture des pages : elles
+            // s'ajoutent aux sources.
+            self.research(&spec).await?;
+        }
+        self.set_spec(&spec);
+        // Sources entières si elles tiennent dans les consignes, sinon
+        // lecture par notes (toute stratégie).
+        self.prepare_material(&spec).await?;
 
         let mut plan = None;
         if self.project().autonomy == Autonomy::Plan {

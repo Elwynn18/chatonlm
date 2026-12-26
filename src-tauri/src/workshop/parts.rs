@@ -668,6 +668,13 @@ mod tests {
             proofread_blocks: 0,
             proofread_changed: 0,
             proofread_rejected: 0,
+            sources: vec![],
+            quotes_checked: 0,
+            quotes_found: 0,
+            figures_checked: 0,
+            figures_missing: 0,
+            read_by_notes: false,
+            sources_failed: vec![],
         };
         let state = states(vec![(
             StateKey::Report,

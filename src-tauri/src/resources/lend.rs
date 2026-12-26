@@ -5,15 +5,16 @@
 //!
 //! Le prêt ne rouvre pas le modèle : l'appelant a déjà rendu sa session
 //! (un modèle tenu ne serait jamais évincé), et la rouvre ensuite par le
-//! chemin ordinaire (lot 0 : environ 15 s à chaud, 38 s à froid). Le
-//! déchargement est immédiat ([`crate::engine::Engine::unload`], même si une
-//! autre session le tenait encore) ; la VRAM rendue (seulement si une
+//! chemin ordinaire (lot 0 : environ 15 s à chaud, 38 s à froid). Seul un
+//! modèle LIBRE est déchargé ([`crate::engine::Engine::unload_idle`]) : tenu
+//! par un autre travail (réponse d'une conversation, cours de l'Étude,
+//! synthèse d'une transcription), il reste chargé, et le travail se fait
+//! sans prêt (relecture 114 : le prêt coupait net une génération en cours).
+//! La VRAM rendue (seulement si une
 //! instance a vraiment été arrêtée) est signalée au moteur
 //! ([`crate::engine::Engine::gpu_freed`]) pour que les modèles repliés sur le
 //! processeur réessaient la carte à leur prochain chargement. Code commun à
 //! Linux et Windows.
-
-#![cfg_attr(not(test), expect(dead_code, reason = "appelant : l'Atelier (lot 2)"))]
 
 use std::future::Future;
 use std::time::Duration;
@@ -26,6 +27,8 @@ use super::Resources;
 /// Durées d'un prêt (vue d'avancement, journal).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LendReport {
+    /// Le modèle de texte était chargé : il a été arrêté pour le travail.
+    pub unloaded: bool,
     /// Déchargement du modèle de texte (0 sans modèle à décharger).
     pub unload_ms: u64,
     /// Travail fait avec la carte.
@@ -35,8 +38,9 @@ pub struct LendReport {
 /// Ce que le prêt demande au moteur de texte (le vrai moteur, ou un faux
 /// dans les essais).
 pub(crate) trait TextEngine: Send + Sync {
-    /// Arrête le modèle `id` et attend la fin de son processus ; `false` :
-    /// il n'était pas chargé (rien d'arrêté).
+    /// Arrête le modèle `id` s'il est chargé et libre, et attend la fin de
+    /// son processus ; `false` : rien d'arrêté (il n'était pas chargé, ou un
+    /// travail le tient : il n'est alors jamais touché).
     fn unload<'a>(&'a self, id: &'a str) -> BoxFuture<'a, bool>;
     /// VRAM rendue (quantité inconnue).
     fn gpu_freed(&self);
@@ -44,15 +48,7 @@ pub(crate) trait TextEngine: Send + Sync {
 
 impl TextEngine for crate::engine::Engine {
     fn unload<'a>(&'a self, id: &'a str) -> BoxFuture<'a, bool> {
-        Box::pin(async move {
-            // Instances (prêtes ou en chargement) que `Engine::unload` prend.
-            let loaded = self
-                .running()
-                .iter()
-                .any(|model| crate::local_models::id::same_model(&model.id, id));
-            crate::engine::Engine::unload(self, id).await;
-            loaded
-        })
+        Box::pin(self.unload_idle(id))
     }
 
     fn gpu_freed(&self) {
@@ -62,40 +58,48 @@ impl TextEngine for crate::engine::Engine {
 
 impl Resources {
     /// Prête la carte à `job` : décharge `text_model` (s'il est donné ; sans
-    /// effet s'il n'est pas chargé), signale la VRAM rendue (s'il l'était),
-    /// attend `job`, rend son résultat et les durées. L'appelant a rendu sa
-    /// session avant, et rouvre le modèle de texte après.
+    /// effet s'il n'est pas chargé, ou si un travail le tient), signale la
+    /// VRAM rendue (s'il a été arrêté),
+    /// lance `job` (qui apprend si un modèle a vraiment été arrêté : la
+    /// carte lui est alors « prêtée »), attend sa fin, rend son résultat et
+    /// les durées. L'appelant a rendu sa session avant, et rouvre le modèle
+    /// de texte après. `engine` : le moteur de texte de l'app (un faux dans
+    /// les essais).
     ///
-    /// L'appelant (l'Atelier, lot 2) attend d'abord que l'utilisateur ne se
-    /// serve plus de l'app ([`super::interactive::Interactive::idle`]) : le
-    /// prêt décharge le modèle même si une conversation s'en servait.
-    pub async fn lend_gpu<T>(
+    /// L'appelant (l'Atelier) attend d'abord que l'utilisateur ne se serve
+    /// plus de l'app ([`super::interactive::Interactive::idle`]) : un modèle
+    /// au repos qu'il allait reprendre serait rechargé à froid. Un modèle
+    /// dont une requête est en cours n'est de toute façon jamais arrêté.
+    pub async fn lend_gpu<T, F: Future<Output = T>>(
         &self,
-        engine: &crate::engine::Engine,
+        engine: &(impl TextEngine + ?Sized),
         text_model: Option<&str>,
-        job: impl Future<Output = T>,
+        job: impl FnOnce(bool) -> F,
     ) -> (T, LendReport) {
         lend(engine, text_model, job).await
     }
 }
 
 /// Travail de [`Resources::lend_gpu`], sur tout moteur de texte.
-pub(crate) async fn lend<T>(
+pub(crate) async fn lend<T, F: Future<Output = T>>(
     engine: &(impl TextEngine + ?Sized),
     text_model: Option<&str>,
-    job: impl Future<Output = T>,
+    job: impl FnOnce(bool) -> F,
 ) -> (T, LendReport) {
     let started = Instant::now();
+    let mut stopped = false;
     if let Some(model) = text_model
         && engine.unload(model).await
     {
+        stopped = true;
         engine.gpu_freed();
         // i18n-ignore : journal.
         crate::app_log!("chatonlm: text model {model} unloaded to lend the graphics card");
     }
     let unloaded = Instant::now();
-    let value = job.await;
+    let value = job(stopped).await;
     let report = LendReport {
+        unloaded: stopped,
         unload_ms: millis(unloaded - started),
         job_ms: millis(unloaded.elapsed()),
     };
@@ -144,8 +148,8 @@ mod tests {
     async fn the_text_model_is_unloaded_before_the_job_and_times_are_reported() {
         let engine = Fake::default();
         let log = engine.log.clone();
-        let job = async move {
-            log.lock().push("job start".into());
+        let job = |unloaded: bool| async move {
+            log.lock().push(format!("job start, unloaded: {unloaded}"));
             tokio::time::sleep(Duration::from_secs(3)).await;
             log.lock().push("job end".into());
             42
@@ -158,13 +162,14 @@ mod tests {
                 "unload qwen3-8b start",
                 "unload qwen3-8b end",
                 "gpu freed",
-                "job start",
+                "job start, unloaded: true",
                 "job end",
             ]
         );
         assert_eq!(
             report,
             LendReport {
+                unloaded: true,
                 unload_ms: 2_000,
                 job_ms: 3_000,
             }
@@ -185,7 +190,7 @@ mod tests {
         let pid = bench.engine.pid_of(&id).expect("model running");
         let engine = bench.engine.clone();
         let (seen, _) = Resources::new()
-            .lend_gpu(&bench.engine, Some(&id), async move {
+            .lend_gpu(&bench.engine, Some(&id), |_| async move {
                 (engine.running().len(), crate::engine::tests::alive(pid))
             })
             .await;
@@ -202,8 +207,13 @@ mod tests {
             absent: true,
             ..Fake::default()
         };
-        let (value, _) = lend(&engine, Some("qwen3-8b"), async { 7 }).await;
+        let (value, report) = lend(&engine, Some("qwen3-8b"), |unloaded| async move {
+            assert!(!unloaded);
+            7
+        })
+        .await;
         assert_eq!(value, 7);
+        assert!(!report.unloaded);
         assert_eq!(*engine.log.lock(), ["unload qwen3-8b start"]);
     }
 
@@ -224,10 +234,46 @@ mod tests {
         bench.engine.shutdown().await;
     }
 
+    /// Avec le vrai moteur : un modèle TENU par un autre travail (un `Lease`
+    /// vivant : conversation, Étude, synthèse) n'est pas arrêté ; le travail
+    /// se fait sans prêt, et le `Lease` reste utilisable. Rendu, le modèle
+    /// se prête.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_model_held_by_another_job_is_never_unloaded() {
+        let bench = crate::engine::tests::bench();
+        let id = bench.install("simple", 1 << 30);
+        let lease = bench
+            .engine
+            .ensure(&id, crate::engine::LoadOptions::default())
+            .await
+            .unwrap();
+        let pid = bench.engine.pid_of(&id).expect("model running");
+        let engine = bench.engine.clone();
+        let (seen, report) = Resources::new()
+            .lend_gpu(&bench.engine, Some(&id), |unloaded| async move {
+                (
+                    unloaded,
+                    engine.running().len(),
+                    crate::engine::tests::alive(pid),
+                )
+            })
+            .await;
+        assert_eq!(seen, (false, 1, true), "a held model was stopped");
+        assert!(!report.unloaded);
+        assert!(!lease.unloaded());
+        drop(lease);
+        let (unloaded, report) = Resources::new()
+            .lend_gpu(&bench.engine, Some(&id), |unloaded| async move { unloaded })
+            .await;
+        assert!(unloaded && report.unloaded);
+        assert!(bench.engine.running().is_empty());
+        bench.engine.shutdown().await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn without_a_text_model_only_the_job_runs() {
         let engine = Fake::default();
-        let (value, report) = lend(&engine, None, async {
+        let (value, report) = lend(&engine, None, |_| async {
             tokio::time::sleep(Duration::from_millis(500)).await;
             "done"
         })
@@ -237,6 +283,7 @@ mod tests {
         assert_eq!(
             report,
             LendReport {
+                unloaded: false,
                 unload_ms: 0,
                 job_ms: 500,
             }

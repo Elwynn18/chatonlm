@@ -15,13 +15,20 @@ import type { Strategy } from "@/bindings/Strategy";
 import type { WorkshopActivity } from "@/bindings/WorkshopActivity";
 import type { WorkshopBrickPlan } from "@/bindings/WorkshopBrickPlan";
 import type { WorkshopEvent } from "@/bindings/WorkshopEvent";
+import type { WorkshopLink } from "@/bindings/WorkshopLink";
 import type { WorkshopPlan } from "@/bindings/WorkshopPlan";
+import type { WorkshopSource } from "@/bindings/WorkshopSource";
+import type { WorkshopSourceKind } from "@/bindings/WorkshopSourceKind";
 import type { TFunction, TKey } from "@/i18n";
 
 /** Longueur maximale de la tâche (MAX_TASK_CHARS du moteur). */
 export const MAX_TASK_CHARS = 20_000;
 /** Pièces jointes au plus (MAX_ATTACHMENTS du moteur). */
 export const MAX_ATTACHMENTS = 10;
+/** Liens au plus (MAX_LINKS du moteur). */
+export const MAX_LINKS = 8;
+/** Fichiers audio ou vidéo au plus (MAX_MEDIA du moteur). */
+export const MAX_MEDIA = 8;
 /** Longueur du titre tiré de la tâche (MAX_TITLE_CHARS du moteur). */
 const MAX_TITLE_CHARS = 80;
 /** Longueur d'un nom de dossier (MAX_FOLDER_CHARS du moteur). */
@@ -65,7 +72,7 @@ export const STRATEGIES: readonly Strategy[] = [
 
 /** Ce que le moteur sait mener aujourd'hui (`Strategy::available`). */
 export function strategyAvailable(strategy: Strategy): boolean {
-  return strategy === "generic" || strategy === "longForm";
+  return strategy !== "code";
 }
 
 /** Le projet est entre les mains du moteur (en file ou au travail). */
@@ -163,6 +170,9 @@ const ERROR_CODES = [
   "unreadable",
   "looping",
   "incomplete",
+  "webOff",
+  "webDenied",
+  "noSources",
 ] as const;
 
 const ENGINE_ERRORS = new Set([
@@ -217,6 +227,16 @@ const WARNING_CODES = [
   "proofreadRejected",
   "surgeryNotFound",
   "surgeryRejected",
+  "sourceFailed",
+  "pageSkipped",
+  "pageCut",
+  "searchFailed",
+  "fewSources",
+  "quotesDropped",
+  "notesCapped",
+  "readingFailed",
+  "questionsFallback",
+  "noSources",
 ] as const;
 
 /** Clé du texte d'un avertissement du moteur (`planDefect.<code>`… groupés). */
@@ -253,6 +273,197 @@ export function notCheckedKey(code: string): TKey {
     : "workshop.report.notCheckedCodes.generic";
 }
 
+// --- Sources ------------------------------------------------------------------
+
+/** Échecs d'une lecture de page (codes des outils), traduits un à un. */
+const PAGE_FAILURES = [
+  "timeout",
+  "blocked",
+  "notFound",
+  "tooLarge",
+  "empty",
+  "io",
+  "webOff",
+] as const;
+
+/** Échecs d'une transcription (`transcription.<code>`), traduits un à un. */
+const TRANSCRIPTION_FAILURES = [
+  "noModel",
+  "modelNotInstalled",
+  "unsupported",
+  "cannotOpen",
+  "unsupportedFormat",
+  "unsupportedCodec",
+  "noAudioTrack",
+  "damaged",
+  "tooLong",
+  "tooLarge",
+  "fetch",
+  "noSpeech",
+  "cancelled",
+] as const;
+
+/** Préfixe des codes d'échec venus de la Transcription. */
+const TRANSCRIPTION_PREFIX = "transcription.";
+
+/** Code de la Transcription dans un code d'outil, sinon null. */
+function transcriptionCode(code: string): string | null {
+  return code.startsWith(TRANSCRIPTION_PREFIX)
+    ? code.slice(TRANSCRIPTION_PREFIX.length)
+    : null;
+}
+
+/**
+ * Clé du texte de la raison d'une source en échec (`sourceFailed.code` :
+ * code d'un outil du moteur), jamais le code lui-même.
+ */
+export function sourceFailureKey(code: string): TKey {
+  if ((PAGE_FAILURES as readonly string[]).includes(code)) {
+    return `workshop.sources.failures.${code as (typeof PAGE_FAILURES)[number]}`;
+  }
+  const rest = transcriptionCode(code);
+  if (rest !== null) {
+    return (TRANSCRIPTION_FAILURES as readonly string[]).includes(rest)
+      ? `workshop.sources.failures.transcription.${rest as (typeof TRANSCRIPTION_FAILURES)[number]}`
+      : "workshop.sources.failures.transcription.generic";
+  }
+  if (code.startsWith("search.")) return "workshop.sources.failures.search";
+  return "workshop.sources.failures.generic";
+}
+
+/** L'échec se répare en installant un modèle de dictée. */
+export function needsDictationModel(code: string): boolean {
+  const rest = transcriptionCode(code);
+  return rest === "noModel" || rest === "modelNotInstalled";
+}
+
+/** Nom de fichier d'un chemin (Linux ou Windows). */
+export function fileNameOf(path: string): string {
+  return path.split(/[\\/]/u).filter(Boolean).at(-1) ?? path;
+}
+
+/**
+ * Le fichier est-il un média (audio ou vidéo) ? D'après son extension,
+ * parmi celles du moteur (`workshop_media_extensions` : minuscules, sans
+ * point), casse ignorée.
+ */
+export function isMediaPath(
+  path: string,
+  extensions: readonly string[],
+): boolean {
+  const name = fileNameOf(path);
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return false;
+  return extensions.includes(name.slice(dot + 1).toLowerCase());
+}
+
+/** Une ligne du panneau « Sources ». */
+export interface SourceRow {
+  /** Numéro de la source (celui des renvois « [n] »). */
+  n: number;
+  kind: WorkshopSourceKind;
+  /** Nom de fichier, titre de la page ou de la vidéo, sinon l'adresse. */
+  name: string;
+  url: string | null;
+  /** Taille du texte lu (null : pas lue). */
+  chars: number | null;
+  state: "ready" | "pending" | "failed";
+  /** Code de l'échec (`state` « failed »). */
+  code: string | null;
+}
+
+/**
+ * Sources d'un projet, dans l'ordre de leurs numéros : ce que l'utilisateur
+ * a donné (pièces jointes 1…k, puis liens, puis fichiers audio ou vidéo :
+ * le numéro vient de la position, même si une source manque), puis les
+ * pages trouvées par la recherche. `listed` : sources sauvées
+ * (`workshop_sources`) ; les événements `sourceReady` du journal les
+ * complètent (avis arrivé avant la relecture) et `sourceFailed` dit
+ * l'échec d'une source donnée (désignée par son adresse ou son nom de
+ * fichier). Une source lue à une reprise n'est plus en échec ; le dernier
+ * échec noté l'emporte.
+ */
+export function sourceRows(
+  given: {
+    attachments: readonly string[];
+    links: readonly WorkshopLink[];
+    media: readonly string[];
+  },
+  listed: readonly WorkshopSource[],
+  events: readonly WorkshopEvent[],
+): SourceRow[] {
+  const ready = new Map<number, WorkshopSource>();
+  const failures = new Map<string, string>();
+  for (const event of events) {
+    const kind = event.kind;
+    if (kind.type === "sourceReady") ready.set(kind.source.n, kind.source);
+    if (kind.type === "sourceFailed") {
+      failures.set(`${kind.kind}:${kind.name}`, kind.code);
+    }
+  }
+  for (const source of listed) ready.set(source.n, source);
+  const rows: SourceRow[] = [];
+  const add = (
+    kind: WorkshopSourceKind,
+    name: string,
+    url: string | null,
+    failureKind: WorkshopSourceKind | null,
+  ) => {
+    const n = rows.length + 1;
+    const read = ready.get(n);
+    ready.delete(n);
+    if (read) {
+      rows.push({
+        n,
+        kind: read.kind,
+        name: read.name || name,
+        url: read.url ?? url,
+        chars: read.chars,
+        state: "ready",
+        code: null,
+      });
+      return;
+    }
+    const code =
+      failureKind === null
+        ? null
+        : (failures.get(`${failureKind}:${url ?? name}`) ?? null);
+    rows.push({
+      n,
+      kind,
+      name,
+      url,
+      chars: null,
+      state: code === null ? "pending" : "failed",
+      code,
+    });
+  };
+  for (const name of given.attachments) add("file", name, null, null);
+  for (const link of given.links) add(link.kind, link.url, link.url, link.kind);
+  for (const name of given.media) add("media", name, null, "media");
+  // Pages trouvées par la recherche (et toute source d'un numéro inconnu).
+  for (const source of [...ready.values()].sort((a, b) => a.n - b.n)) {
+    rows.push({
+      n: source.n,
+      kind: source.kind,
+      name: source.name,
+      url: source.url,
+      chars: source.chars,
+      state: "ready",
+      code: null,
+    });
+  }
+  return rows;
+}
+
+/** Requêtes d'une recherche web à permettre : une par ligne de `target`. */
+export function searchQueries(target: string): string[] {
+  return target
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+}
+
 // --- Vérifications -----------------------------------------------------------
 
 /** Contrôles par programme nommés par un code (sinon : un critère « C2 »). */
@@ -270,7 +481,26 @@ const PROGRAM_CHECKS = [
   "copiedRemark",
   "contradiction",
   "contradictions",
+  "quote",
+  "citation",
+  "uncited",
+  "figure",
+  "quoteRemoved",
+  "citationRemoved",
 ] as const;
+
+/**
+ * Contrôles des sources dont le détail est l'endroit fautif (contenu du
+ * livrable, montré comme donnée) : le passage cité, le renvoi « [7] », le
+ * nombre.
+ */
+const PLACE_CHECKS = new Set([
+  "quote",
+  "citation",
+  "figure",
+  "quoteRemoved",
+  "citationRemoved",
+]);
 
 type ProgramCheck = (typeof PROGRAM_CHECKS)[number];
 
@@ -394,6 +624,12 @@ export function measureText(t: TFunction, measure: Measured): string {
  */
 export function checkDetail(t: TFunction, check: Check): string | null {
   if (check.method === "program") {
+    if (PLACE_CHECKS.has(check.criterion)) {
+      // `evidence` de ces contrôles est un code (« notFound », « unknown »)
+      // ou répète l'endroit : seul l'endroit est montré.
+      const place = (check.where ?? "").trim();
+      return place === "" ? null : place;
+    }
     const measure = readMeasure(check.evidence);
     return measure ? measureText(t, measure) : null;
   }
@@ -668,6 +904,28 @@ export function activityText(
       return t("workshop.activity.fixingSentences", {
         part: name(activity.id),
       });
+    case "transcribing":
+      return t("workshop.activity.transcribing", { name: activity.name });
+    case "readingPage":
+      return t("workshop.activity.readingPage", { url: activity.url });
+    case "writingQuestions":
+      return t("workshop.activity.writingQuestions");
+    case "searching":
+      return t("workshop.activity.searching", {
+        n: activity.n,
+        total: activity.total,
+      });
+    case "readingSource":
+      return t("workshop.activity.readingSource", {
+        source: activity.source,
+        chunk: activity.chunk,
+        chunks: activity.chunks,
+      });
+    case "completingNotes":
+      return t("workshop.activity.completingNotes", {
+        source: activity.source,
+        chunk: activity.chunk,
+      });
     case "assembling":
       return t("workshop.activity.assembling");
     case "checkingWhole":
@@ -753,6 +1011,16 @@ export function eventText(
       return t("workshop.log.yielding");
     case "resumed":
       return t("workshop.log.resumed");
+    case "sourceReady":
+      return t("workshop.log.sourceReady", {
+        number: kind.source.n,
+        name: kind.source.name,
+      });
+    case "sourceFailed":
+      return t("workshop.log.sourceFailed", {
+        name: kind.name,
+        reason: t(sourceFailureKey(kind.code)),
+      });
     case "modelWarnings": {
       const texts = kind.warnings.flatMap((code) => {
         const key = modelWarningKey(code);

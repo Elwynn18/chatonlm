@@ -16,8 +16,11 @@ use tokio::sync::Notify;
 
 use super::model::{ChoiceError, ModelChoice};
 use super::pipeline::host::Host;
+use super::pipeline::host::HostFuture;
+use super::pipeline::tools::{Hit, Media, PageText, ToolError, Tools, Transcript};
 use super::pipeline::types::{
-    Answer, Autonomy, EventKind, Phase, ProjectState, Question, StateKey, Strategy,
+    Answer, Autonomy, EventKind, Link, MediaFile, Phase, ProjectInfo, ProjectState, Question,
+    Source, SourceInfo, SourceKind, StateKey, Strategy,
 };
 use super::project::ProjectHost;
 use super::service::{Alert, Deps, Outcome, Runner, Workshop, WorkshopUpdate};
@@ -39,6 +42,8 @@ struct FakeRunner {
     script: Mutex<Script>,
     /// Projets lancés (ordre), avec ce que l'hôte leur a donné.
     runs: Mutex<Runs>,
+    /// Ce que le pipeline sait de chaque projet lancé (ordre).
+    infos: Mutex<Vec<ProjectInfo>>,
 }
 
 impl Runner for FakeRunner {
@@ -49,6 +54,7 @@ impl Runner for FakeRunner {
 
     fn run(&self, host: Arc<ProjectHost>, _model: ModelChoice) -> BoxFuture<'static, Outcome> {
         let info = host.project();
+        self.infos.lock().push(info.clone());
         self.runs.lock().push((
             info.id,
             info.attachments
@@ -92,6 +98,8 @@ struct Harness {
     interactive: Interactive,
     staging: Staging,
     root: tempfile::TempDir,
+    /// Chemins « remis par le sélecteur » (fichiers audio ou vidéo).
+    granted: Arc<Mutex<Vec<String>>>,
 }
 
 const GRACE: Duration = Duration::from_millis(30);
@@ -111,11 +119,14 @@ fn harness_parking(
         choice: Mutex::new(Ok(model(vec![ModelWarning::Small]))),
         script: Mutex::new(script),
         runs: Mutex::new(Vec::new()),
+        infos: Mutex::new(Vec::new()),
     });
     let alerts = Arc::new(Mutex::new(Vec::new()));
     let notices = Arc::new(Mutex::new(Vec::new()));
     let interactive = Interactive::new();
     let (alerting, noticing) = (alerts.clone(), notices.clone());
+    let granted = Arc::new(Mutex::new(Vec::<String>::new()));
+    let remitted = granted.clone();
     let workshop = Workshop::new(
         store.clone(),
         Deps {
@@ -127,6 +138,7 @@ fn harness_parking(
             notice_interval,
             default_root: Some(root.path().join("ChatonLM")),
             park_after,
+            media_granted: Arc::new(move |path| remitted.lock().iter().any(|p| p == path)),
         },
     );
     Harness {
@@ -138,6 +150,7 @@ fn harness_parking(
         interactive,
         staging: Staging::default(),
         root,
+        granted,
     }
 }
 
@@ -153,6 +166,8 @@ fn request(task: &str) -> NewProjectRequest {
     NewProjectRequest {
         task: task.into(),
         attachment_ids: Vec::new(),
+        links: Vec::new(),
+        media_paths: Vec::new(),
         strategy: None,
         autonomy: Autonomy::Ask,
         model: None,
@@ -1278,4 +1293,519 @@ async fn after_erasing_a_new_project_runs_even_if_the_old_one_stopped_late() {
         .unwrap();
     let next = h.create("After").await;
     h.wait_state(next, ProjectState::Done).await;
+}
+
+// --- Lot 4 : liens, fichiers audio ou vidéo, sources, collecte --------------
+
+fn link(url: &str, kind: SourceKind) -> Link {
+    Link {
+        url: url.into(),
+        kind,
+    }
+}
+
+impl Harness {
+    /// Fichier audio écrit sous le dossier d'essai ; `granted` : remis par le
+    /// sélecteur.
+    fn media(&self, name: &str, granted: bool) -> String {
+        let path = self.root.path().join(name);
+        std::fs::write(&path, b"RIFF").unwrap();
+        let path = path.to_string_lossy().into_owned();
+        if granted {
+            self.granted.lock().push(path.clone());
+        }
+        path
+    }
+
+    async fn refused(&self, request: NewProjectRequest) -> String {
+        match self.workshop.create(&self.staging, request).await {
+            Err(AppError::Invalid(message)) => message,
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+}
+
+/// Liens et fichiers audio ou vidéo donnés à la création : gardés dans
+/// l'ordre (adresses normalisées, doublons retirés), montrés par le projet,
+/// remis au pipeline avec le réglage web du moment.
+#[tokio::test]
+async fn links_and_media_given_at_creation_reach_the_pipeline() {
+    let h = harness(quick());
+    let audio = h.media("Cours du lundi.MP3", true);
+    let mut new = request("Summarise these sources");
+    new.links = vec![
+        link(" https://Example.org/article ", SourceKind::Page),
+        link("https://youtu.be/abc", SourceKind::Media),
+        link("https://example.org/article", SourceKind::Media),
+    ];
+    new.media_paths = vec![audio.clone(), audio.clone()];
+    new.strategy = Some(Strategy::Documents);
+    let id = h.workshop.create(&h.staging, new).await.unwrap();
+    h.wait_state(id, ProjectState::Done).await;
+
+    let links = vec![
+        link("https://example.org/article", SourceKind::Page),
+        link("https://youtu.be/abc", SourceKind::Media),
+    ];
+    let detail = h.workshop.get(id).await.unwrap();
+    assert_eq!(detail.links, links);
+    assert_eq!(detail.media, ["Cours du lundi.MP3"]);
+    assert_eq!(detail.project.strategy, Some(Strategy::Documents));
+    let info = h.runner.infos.lock()[0].clone();
+    assert_eq!(info.links, links);
+    assert_eq!(
+        info.media,
+        [MediaFile {
+            name: "Cours du lundi.MP3".into(),
+            path: audio,
+        }]
+    );
+    assert!(info.web, "web search is allowed by default");
+
+    // Réglage web coupé : lu au lancement, pas à la création.
+    h.workshop
+        .set_settings(WorkshopSettingsPatch {
+            web: Some(false),
+            ..WorkshopSettingsPatch::default()
+        })
+        .await
+        .unwrap();
+    let second = h.create("Another").await;
+    h.wait_state(second, ProjectState::Done).await;
+    let info = h.runner.infos.lock()[1].clone();
+    assert!(!info.web);
+    assert!(info.links.is_empty() && info.media.is_empty());
+}
+
+/// Refus à la création, avant toute écriture : lien qui n'est pas une
+/// adresse web, trop de liens, fichier non remis par le sélecteur, qui n'est
+/// pas un média, ou absent, trop de fichiers, recherche documentée imposée
+/// avec le web coupé.
+#[tokio::test]
+async fn bad_links_and_media_are_refused_before_anything_is_written() {
+    let h = harness(quick());
+    for bad in [
+        "example.org/article",
+        "ftp://example.org/a",
+        "file:///etc/passwd",
+        "https://user:secret@example.org/",
+        "",
+    ] {
+        let mut new = request("Guide");
+        new.links = vec![link(bad, SourceKind::Page)];
+        let message = h.refused(new).await;
+        assert!(message.contains(bad), "{bad}: {message}");
+        assert!(!message.contains("workshop."), "{message}");
+    }
+    let mut kind = request("Guide");
+    kind.links = vec![link("https://example.org", SourceKind::File)];
+    h.refused(kind).await;
+    let mut many = request("Guide");
+    many.links = (0..=super::MAX_LINKS)
+        .map(|n| link(&format!("https://example.org/{n}"), SourceKind::Page))
+        .collect();
+    assert!(h.refused(many).await.contains('8'));
+    // Autant que permis : accepté.
+    let mut full = request("Guide");
+    full.links = (0..super::MAX_LINKS)
+        .map(|n| link(&format!("https://example.org/{n}"), SourceKind::Page))
+        .collect();
+    let accepted = h.workshop.create(&h.staging, full).await.unwrap();
+    h.wait_state(accepted, ProjectState::Done).await;
+    let folder = PathBuf::from(h.workshop.get(accepted).await.unwrap().project.folder);
+    h.workshop.delete(accepted, true).await.unwrap();
+    assert!(!folder.exists());
+
+    // Fichiers audio ou vidéo.
+    let secret = h.media("secret.mp3", false);
+    let text = h.media("notes.txt", true);
+    let photo = h.media("photo.png", true);
+    let gone = h.media("parti.mp4", true);
+    std::fs::remove_file(&gone).unwrap();
+    let folder = h.root.path().join("dossier.mp3");
+    std::fs::create_dir(&folder).unwrap();
+    let folder = folder.to_string_lossy().into_owned();
+    h.granted.lock().push(folder.clone());
+    for (path, name) in [
+        (secret, "secret.mp3"),
+        (text, "notes.txt"),
+        (photo, "photo.png"),
+        (gone, "parti.mp4"),
+        (folder, "dossier.mp3"),
+        ("relatif.mp3".to_owned(), "relatif.mp3"),
+    ] {
+        h.granted.lock().push("relatif.mp3".into());
+        let mut new = request("Guide");
+        new.media_paths = vec![path];
+        let message = h.refused(new).await;
+        assert!(message.contains(name), "{name}: {message}");
+    }
+    let mut many = request("Guide");
+    many.media_paths = (0..=super::MAX_MEDIA)
+        .map(|n| h.media(&format!("{n}.mp3"), true))
+        .collect();
+    h.refused(many).await;
+
+    // Recherche documentée imposée : refusée seulement avec le web coupé.
+    let mut research = request("State of the art");
+    research.strategy = Some(Strategy::Research);
+    let allowed = h
+        .workshop
+        .create(&h.staging, research.clone())
+        .await
+        .unwrap();
+    h.wait_state(allowed, ProjectState::Done).await;
+    h.workshop.delete(allowed, true).await.unwrap();
+    h.workshop
+        .set_settings(WorkshopSettingsPatch {
+            web: Some(false),
+            ..WorkshopSettingsPatch::default()
+        })
+        .await
+        .unwrap();
+    let message = h.refused(research).await;
+    assert!(!message.contains("workshop."), "{message}");
+    // Une autre stratégie reste possible sans le web.
+    let mut documents = request("Analyse");
+    documents.strategy = Some(Strategy::Documents);
+    let kept = h.workshop.create(&h.staging, documents).await.unwrap();
+    h.wait_state(kept, ProjectState::Done).await;
+    h.workshop.delete(kept, true).await.unwrap();
+
+    assert!(h.workshop.list().await.unwrap().is_empty());
+    let left: Vec<_> = std::fs::read_dir(h.root.path().join("ChatonLM"))
+        .unwrap()
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// Une pièce jointe préparée revient dans la zone quand un lien est refusé
+/// (rien n'est pris avant la fin des vérifications).
+#[tokio::test]
+async fn a_refused_link_leaves_the_staged_files_in_place() {
+    let h = harness(quick());
+    let StageResult::Staged { file } = h
+        .staging
+        .stage_bytes("notes.md".into(), b"mes notes".to_vec())
+        .await
+    else {
+        panic!("not staged");
+    };
+    let mut new = request("Guide");
+    new.attachment_ids = vec![file.id.clone()];
+    new.links = vec![link("pas une adresse", SourceKind::Page)];
+    h.refused(new).await;
+    assert!(h.staging.get(&file.id).is_some());
+}
+
+/// Sources d'un projet pour la page : pièces jointes (1…k), puis sources
+/// sauvées par le projet, par numéro, sans leur texte ; rien d'autre de
+/// l'état sauvé.
+#[tokio::test]
+async fn the_sources_of_a_project_are_listed_by_number() {
+    let h = harness(Arc::new(|host| {
+        Box::pin(async move {
+            for (n, kind, name, url, text) in [
+                (
+                    12,
+                    SourceKind::Page,
+                    "Page douze",
+                    Some("https://example.org/12"),
+                    "douze",
+                ),
+                (
+                    2,
+                    SourceKind::Media,
+                    "cours.mp3",
+                    None,
+                    "Phrase 0. Phrase 1.",
+                ),
+                (
+                    3,
+                    SourceKind::Page,
+                    "Semis",
+                    Some("https://example.org/semis"),
+                    "é à ü",
+                ),
+            ] {
+                let source = Source {
+                    n,
+                    kind,
+                    name: name.into(),
+                    url: url.map(str::to_owned),
+                    text: text.into(),
+                };
+                host.save(StateKey::Source(n), serde_json::to_value(&source).unwrap())
+                    .await;
+            }
+            host.save(StateKey::SourceNotes(2), json!([{"fact": "x"}]))
+                .await;
+            host.save(StateKey::Collected, json!([2, 3])).await;
+            Ok(())
+        })
+    }));
+    let StageResult::Staged { file } = h
+        .staging
+        .stage_bytes("notes.md".into(), "mes notes".as_bytes().to_vec())
+        .await
+    else {
+        panic!("not staged");
+    };
+    let mut new = request("Summarise");
+    new.attachment_ids = vec![file.id];
+    let id = h.workshop.create(&h.staging, new).await.unwrap();
+    h.wait_state(id, ProjectState::Done).await;
+    let source = |n, kind, name: &str, url: Option<&str>, chars| SourceInfo {
+        n,
+        kind,
+        name: name.into(),
+        url: url.map(str::to_owned),
+        chars,
+    };
+    assert_eq!(
+        h.workshop.sources(id).await.unwrap(),
+        [
+            source(1, SourceKind::File, "notes.md", None, 9),
+            source(2, SourceKind::Media, "cours.mp3", None, 19),
+            source(
+                3,
+                SourceKind::Page,
+                "Semis",
+                Some("https://example.org/semis"),
+                5
+            ),
+            source(
+                12,
+                SourceKind::Page,
+                "Page douze",
+                Some("https://example.org/12"),
+                5
+            ),
+        ]
+    );
+    assert!(matches!(
+        h.workshop.sources(id + 1).await,
+        Err(AppError::NotFound(_))
+    ));
+    // Supprimé : ses liens et ses sources partent avec lui.
+    h.workshop.delete(id, false).await.unwrap();
+    let left: i64 = h
+        .store
+        .call(|c| {
+            Ok(c.query_row(
+                "SELECT (SELECT COUNT(*) FROM workshop_links)
+                      + (SELECT COUNT(*) FROM workshop_media)
+                      + (SELECT COUNT(*) FROM workshop_state)
+                      + (SELECT COUNT(*) FROM workshop_attachments)",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+/// Note « transcription stopped » quand la transcription en cours est
+/// interrompue ou abandonnée.
+struct Stopped(Arc<Mutex<Vec<String>>>);
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        self.0.lock().push("transcription stopped".into());
+    }
+}
+
+/// Faux outils : chaque appel est noté ; `block` : la transcription attend
+/// l'arrêt du projet (`cancelled`).
+struct FakeTools {
+    log: Arc<Mutex<Vec<String>>>,
+    cancel: tokio_util::sync::CancellationToken,
+    block: bool,
+}
+
+impl Tools for FakeTools {
+    fn search<'a>(
+        &'a self,
+        query: &'a str,
+        _lang: &'a str,
+    ) -> HostFuture<'a, Result<Vec<Hit>, ToolError>> {
+        self.log.lock().push(format!("search {query}"));
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn read<'a>(&'a self, url: &'a str) -> HostFuture<'a, Result<PageText, ToolError>> {
+        self.log.lock().push(format!("read {url}"));
+        Box::pin(async move {
+            Ok(PageText {
+                url: url.to_owned(),
+                title: "Page".into(),
+                text: "Semer en mars. ".repeat(20),
+                truncated: false,
+            })
+        })
+    }
+
+    fn transcribe<'a>(&'a self, media: Media<'a>) -> HostFuture<'a, Result<Transcript, ToolError>> {
+        let name = match media {
+            Media::Url(url) => url.to_owned(),
+            Media::File(file) => file.name.clone(),
+        };
+        self.log.lock().push(format!("transcribe {name}"));
+        Box::pin(async move {
+            if self.block {
+                let _stopped = Stopped(self.log.clone());
+                self.cancel.cancelled().await;
+                return Err(ToolError::new("cancelled"));
+            }
+            Ok(Transcript {
+                title: name,
+                text: "Phrase 0. ".repeat(30),
+            })
+        })
+    }
+}
+
+/// Script d'un projet mené par le vrai lancement (`app::run_project`) avec
+/// de faux outils ; l'« ouverture du modèle » est notée dans le même
+/// journal, puis refusée (`modelStop`) : le pipeline ne va pas plus loin.
+fn launching(log: Arc<Mutex<Vec<String>>>, block: bool) -> Script {
+    Arc::new(move |host| {
+        let log = log.clone();
+        Box::pin(async move {
+            let tools = FakeTools {
+                log: log.clone(),
+                cancel: host.cancelled(),
+                block,
+            };
+            let open = || async {
+                log.lock().push("open".into());
+                Err::<crate::agent::Worker, _>(Outcome::Failed("modelStop".into()))
+            };
+            match super::app::run_project(&*host, &tools, open).await {
+                Outcome::Delivered => Ok(()),
+                Outcome::Cancelled => Err("cancelled".into()),
+                Outcome::Rejected => Err("rejected".into()),
+                Outcome::Failed(code) => Err(code),
+            }
+        })
+    })
+}
+
+fn with_sources(h: &Harness) -> NewProjectRequest {
+    let mut new = request("Summarise these sources");
+    new.links = vec![
+        link("https://example.org/article", SourceKind::Page),
+        link("https://youtu.be/abc", SourceKind::Media),
+    ];
+    new.media_paths = vec![h.media("cours.mp3", true)];
+    new
+}
+
+/// La collecte passe AVANT le modèle : les liens sont lus et les médias
+/// transcrits, la phase de collecte est finie, et alors seulement le modèle
+/// est ouvert.
+#[tokio::test]
+async fn the_sources_are_collected_before_the_model_is_opened() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let h = harness(launching(log.clone(), false));
+    let id = h
+        .workshop
+        .create(&h.staging, with_sources(&h))
+        .await
+        .unwrap();
+    h.wait_state(id, ProjectState::Failed).await;
+    assert_eq!(
+        *log.lock(),
+        [
+            "read https://example.org/article",
+            "transcribe https://youtu.be/abc",
+            "transcribe cours.mp3",
+            "open",
+        ]
+    );
+    let kinds = h.kinds(id).await;
+    let at = |wanted: &EventKind| kinds.iter().position(|kind| kind == wanted);
+    let done = at(&EventKind::PhaseDone {
+        phase: Phase::Collect,
+    })
+    .expect("collect phase done");
+    let failed = at(&EventKind::Error {
+        code: "modelStop".into(),
+    })
+    .expect("model refused");
+    assert!(done < failed, "{kinds:?}");
+    // Les trois sources sont sauvées et listées.
+    let sources = h.workshop.sources(id).await.unwrap();
+    assert_eq!(
+        sources.iter().map(|s| (s.n, s.kind)).collect::<Vec<_>>(),
+        [
+            (1, SourceKind::Page),
+            (2, SourceKind::Media),
+            (3, SourceKind::Media)
+        ]
+    );
+}
+
+/// Annulé (ou mis en pause) pendant la collecte : la transcription en cours
+/// est interrompue, le modèle n'est jamais ouvert, le projet s'arrête
+/// proprement ; repris, il recommence la collecte là où elle en était.
+#[tokio::test]
+async fn stopping_during_the_collection_never_opens_the_model() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let h = harness(launching(log.clone(), true));
+    let waiting = |log: Arc<Mutex<Vec<String>>>| async move {
+        for _ in 0..500 {
+            if log.lock().iter().any(|line| line.starts_with("transcribe")) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the transcription never started");
+    };
+
+    let paused = h
+        .workshop
+        .create(&h.staging, with_sources(&h))
+        .await
+        .unwrap();
+    waiting(log.clone()).await;
+    h.workshop.pause(paused).await.unwrap();
+    h.wait_state(paused, ProjectState::Paused).await;
+    h.wait_idle().await;
+    assert_eq!(
+        *log.lock(),
+        [
+            "read https://example.org/article",
+            "transcribe https://youtu.be/abc",
+            "transcription stopped",
+        ]
+    );
+    // Aucune fin dans le journal : le projet n'a pas échoué.
+    assert!(
+        !h.kinds(paused)
+            .await
+            .iter()
+            .any(|kind| matches!(kind, EventKind::Finished { .. } | EventKind::Error { .. }))
+    );
+
+    log.lock().clear();
+    let cancelled = h
+        .workshop
+        .create(&h.staging, with_sources(&h))
+        .await
+        .unwrap();
+    waiting(log.clone()).await;
+    h.workshop.cancel(cancelled).await.unwrap();
+    h.wait_state(cancelled, ProjectState::Cancelled).await;
+    h.wait_idle().await;
+    assert!(!log.lock().iter().any(|line| line == "open"), "{log:?}");
+
+    // Reprise du premier : la page déjà lue n'est pas relue.
+    log.lock().clear();
+    h.workshop.resume(paused).await.unwrap();
+    waiting(log.clone()).await;
+    assert_eq!(*log.lock(), ["transcribe https://youtu.be/abc"]);
+    h.workshop.cancel(paused).await.unwrap();
+    h.wait_state(paused, ProjectState::Cancelled).await;
 }

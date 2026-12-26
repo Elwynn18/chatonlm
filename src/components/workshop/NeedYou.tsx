@@ -3,7 +3,9 @@
 // la stratégie (votes partagés), questions de cadrage (une réponse libre par
 // question ; vide : une hypothèse écrite), approbation du plan (titres, buts,
 // mots et ordre modifiables ; approuver, ou refuser avec une note qui dit
-// quoi changer), approbation d'une action. Réponse par `workshop_answer`.
+// quoi changer), approbation d'une action (recherches web d'une recherche
+// documentée : la liste des requêtes, une par ligne de `target`, et ce
+// qu'un refus entraîne). Réponse par `workshop_answer`.
 // Plan incomplet (titre vide, partie sans titre ou sans mots) : « Approve »
 // reste atteignable au clavier (`aria-disabled`), un message dit quoi
 // compléter et le champ fautif est marqué ; une note tapée ne part qu'avec
@@ -29,6 +31,7 @@ import {
   moveBrick,
   type PlanEdit,
   planChanged,
+  searchQueries,
   wordsText,
 } from "@/lib/workshop";
 
@@ -580,9 +583,32 @@ function ActionApproval({
       <p className="text-sm text-neutral-700 dark:text-neutral-200">
         {toolText}
       </p>
-      <p className="mt-1 mb-3 font-mono text-xs break-all text-neutral-600 dark:text-neutral-300">
-        {target}
-      </p>
+      {tool === "webSearch" ? (
+        <>
+          <p className="mt-1 text-sm text-neutral-600 dark:text-neutral-300">
+            {t("workshop.needYou.action.searchHint")}
+          </p>
+          <ul
+            aria-label={t("workshop.needYou.action.queries")}
+            data-testid="workshop-action-queries"
+            className="mt-2 mb-3 flex flex-col gap-1 border-l-2 border-neutral-300 pl-3 text-sm text-neutral-800 dark:border-neutral-600 dark:text-neutral-100"
+          >
+            {searchQueries(target).map((query, index) => (
+              <li
+                key={index}
+                data-testid="workshop-action-query"
+                className="break-words"
+              >
+                {query}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p className="mt-1 mb-3 font-mono text-xs break-all text-neutral-600 dark:text-neutral-300">
+          {target}
+        </p>
+      )}
       <div className="flex flex-wrap gap-2">
         <button
           type="button"

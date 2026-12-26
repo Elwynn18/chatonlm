@@ -11,9 +11,10 @@ use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::attachments::Staging;
+use crate::error::AppError;
 use crate::error::AppResult;
 use crate::i18n::t;
-use crate::workshop::pipeline::types::{Event, Spec};
+use crate::workshop::pipeline::types::{Event, SourceInfo, SourceKind, Spec};
 use crate::workshop::{
     AnswerRequest, ModelCheck, NewProjectRequest, ProjectDetail, ProjectSummary, Workshop,
     WorkshopPart, WorkshopPartSummary, WorkshopSettings, WorkshopSettingsPatch,
@@ -119,6 +120,36 @@ pub async fn workshop_open_folder(workshop: State<'_, Workshop>, id: i64) -> App
     crate::commands::system::open_path(&folder).await
 }
 
+/// Nature proposée pour un lien d'un nouveau projet : `media` pour une vidéo
+/// ou un son reconnu (site connu, adresse d'un fichier audio ou vidéo),
+/// `page` sinon ; l'utilisateur peut changer. `Invalid` (message traduit) si
+/// ce n'est pas une adresse http(s).
+#[tauri::command]
+pub async fn workshop_link_kind(url: String) -> AppResult<SourceKind> {
+    crate::workshop::links::kind_of(&url)
+        .ok_or_else(|| AppError::Invalid(t!("workshop.badLink", url = url.trim())))
+}
+
+/// Extensions (minuscules, sans point) des fichiers audio et vidéo qu'un
+/// projet peut transcrire : la page y reconnaît un média déposé (chemin à
+/// donner dans `mediaPaths`, et non à la zone des pièces jointes).
+#[tauri::command]
+pub async fn workshop_media_extensions() -> AppResult<Vec<&'static str>> {
+    Ok(crate::transcription::MEDIA_EXTENSIONS.to_vec())
+}
+
+/// Sources du projet, par numéro (celui des renvois `[n]`) : pièces jointes
+/// en texte, puis liens et médias collectés et pages trouvées par la
+/// recherche, sans leur texte (gardé dans `.atelier/sources/` du dossier du
+/// projet : `workshop_open_folder`).
+#[tauri::command]
+pub async fn workshop_sources(
+    workshop: State<'_, Workshop>,
+    id: i64,
+) -> AppResult<Vec<SourceInfo>> {
+    workshop.sources(id).await
+}
+
 /// Spécification retenue du projet (`null` avant qu'elle soit écrite) :
 /// textes des critères pour la page.
 #[tauri::command]
@@ -198,4 +229,37 @@ pub async fn workshop_model_check(
     model: Option<String>,
 ) -> AppResult<ModelCheck> {
     Ok(workshop.model_check(model).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nature proposée pour un lien : vidéo connue, page, ou refus traduit
+    /// qui nomme l'adresse.
+    #[tokio::test]
+    async fn the_kind_of_a_link_is_proposed() {
+        assert_eq!(
+            workshop_link_kind(" https://www.youtube.com/watch?v=abc ".into())
+                .await
+                .unwrap(),
+            SourceKind::Media
+        );
+        assert_eq!(
+            workshop_link_kind("https://example.org/article".into())
+                .await
+                .unwrap(),
+            SourceKind::Page
+        );
+        match workshop_link_kind(" pas une adresse ".into()).await {
+            Err(AppError::Invalid(message)) => {
+                assert!(message.starts_with("pas une adresse"), "{message}");
+                assert!(!message.contains("workshop."), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let extensions = workshop_media_extensions().await.unwrap();
+        assert!(extensions.contains(&"mp3") && extensions.contains(&"mp4"));
+        assert!(!extensions.contains(&"pdf"));
+    }
 }

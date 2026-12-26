@@ -2,7 +2,8 @@
 // (conception 109 § 8.1) : en-tête (titre, stratégie, état, Pause / Resume,
 // Stop, menu ⋯ : ouvrir le dossier, supprimer avec ou sans les fichiers),
 // frise des phases, « I need you » quand une question attend, plan à gauche
-// et partie choisie à droite, ligne d'activité avec le chaton, jauge,
+// et partie choisie à droite, sources (données et trouvées, lues ou en
+// échec avec la raison), ligne d'activité avec le chaton, jauge,
 // rapport à la fin, journal repliable, tâche. Tenue à jour par
 // « workshop-event » (gabarit de l'outil, workshop.lazy.tsx).
 
@@ -44,8 +45,10 @@ import {
   workshopListKey,
   workshopPartsKey,
   workshopProjectKey,
+  workshopSourcesKey,
 } from "@/components/workshop/queries";
 import { ReportView } from "@/components/workshop/ReportView";
+import { SourcesPanel } from "@/components/workshop/SourcesPanel";
 import { StatePill, StrategyPill } from "@/components/workshop/ui";
 import { useT } from "@/i18n";
 import {
@@ -209,6 +212,7 @@ function Project({ detail }: { detail: ProjectDetail }) {
         />
         <PartPanel projectId={id} partId={shown} criteria={criteria} />
       </div>
+      <SourcesPanel detail={detail} events={eventList} />
       <ActivityLine project={summary} events={eventList} name={name} />
       <Gauge project={summary} events={eventList} parts={partList} />
       {detail.report && (
@@ -251,6 +255,7 @@ function Header({ detail }: { detail: ProjectDetail }) {
     void client.invalidateQueries({ queryKey: workshopListKey });
     void client.invalidateQueries({ queryKey: workshopEventsKey(id) });
     void client.invalidateQueries({ queryKey: workshopPartsKey(id) });
+    void client.invalidateQueries({ queryKey: workshopSourcesKey(id) });
   };
   const run = (action: () => Promise<void>, after?: () => void) => {
     setBusy(true);
@@ -536,6 +541,18 @@ function Task({ detail }: { detail: ProjectDetail }) {
               {t("workshop.view.attachments", {
                 names: detail.attachments.join(", "),
               })}
+            </p>
+          )}
+          {detail.links.length > 0 && (
+            <p className="mt-2 text-xs break-all text-neutral-500 dark:text-neutral-400">
+              {t("workshop.view.links", {
+                names: detail.links.map((link) => link.url).join(", "),
+              })}
+            </p>
+          )}
+          {detail.media.length > 0 && (
+            <p className="mt-2 text-xs text-neutral-500 dark:text-neutral-400">
+              {t("workshop.view.media", { names: detail.media.join(", ") })}
             </p>
           )}
         </div>

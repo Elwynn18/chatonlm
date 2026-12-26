@@ -132,6 +132,8 @@ pub struct Page {
     pub title: String,
     pub text: String,
     pub links: Vec<String>,
+    /// Le texte dépassait la borne demandée : sa fin manque.
+    pub truncated: bool,
 }
 
 /// L'adresse est sur Internet (ni la machine, ni un réseau local ou
@@ -284,8 +286,16 @@ fn kind_of(content_type: Option<&str>) -> Result<Kind, FetchError> {
     }
 }
 
-/// Lit la page `url` (adresse déjà permise par l'appelant).
+/// Lit la page `url` (adresse déjà permise par l'appelant), texte borné à
+/// [`page::MAX_TEXT`] caractères (conversation).
 pub async fn fetch(policy: &Policy, url: &str) -> Result<Page, FetchError> {
+    fetch_capped(policy, url, page::MAX_TEXT).await
+}
+
+/// Comme [`fetch`], texte borné à `max_text` caractères (l'Atelier lit par
+/// notes : sa borne est bien plus haute). Les autres protections ne
+/// changent pas ([`MAX_BYTES`] téléchargés, adresses publiques).
+pub async fn fetch_capped(policy: &Policy, url: &str, max_text: usize) -> Result<Page, FetchError> {
     let mut url = Url::parse(url).map_err(|_| FetchError::Address)?;
     for _ in 0..=MAX_REDIRECTS {
         let addr = check(policy, &url).await?;
@@ -334,7 +344,7 @@ pub async fn fetch(policy: &Policy, url: &str) -> Result<Page, FetchError> {
             }
             bytes.extend_from_slice(&chunk);
         }
-        return extract(bytes, url, kind).await;
+        return extract(bytes, url, kind, max_text).await;
     }
     Err(FetchError::Redirects)
 }
@@ -350,14 +360,19 @@ impl Drop for StopOnDrop {
 
 /// Texte de la page, calculé dans un fil bloquant : le délai et l'arrêt de
 /// l'appelant rendent la main aussitôt, et le calcul s'arrête avec eux.
-async fn extract(bytes: Vec<u8>, url: Url, kind: Kind) -> Result<Page, FetchError> {
+async fn extract(
+    bytes: Vec<u8>,
+    url: Url,
+    kind: Kind,
+    max_text: usize,
+) -> Result<Page, FetchError> {
     let stop = Arc::new(AtomicBool::new(false));
     let _stop = StopOnDrop(stop.clone());
     tokio::task::spawn_blocking(move || {
         let source = String::from_utf8_lossy(&bytes);
         match kind {
-            Kind::Html => page::html_until(&source, &url, &stop),
-            Kind::Text => page::plain(&source),
+            Kind::Html => page::html_capped(&source, &url, &stop, max_text),
+            Kind::Text => page::plain_capped(&source, max_text),
         }
     })
     .await

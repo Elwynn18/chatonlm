@@ -62,7 +62,7 @@
       "one": "At most {count} document",
       "other": "At most {count} documents"
     },
-    "drop": "Drop your documents to attach them",
+    "drop": "Drop your documents, audio or video files to attach them",
     "model": "Model",
     "modelAuto": "Auto",
     "modelChecking": "Checking the model…",
@@ -84,7 +84,35 @@
     "folderPlaceholder": "Automatic: named after its subject",
     "folderIn": "Created in {dir}",
     "create": "Start the project",
-    "creating": "Starting…"
+    "creating": "Starting…",
+    "attachMedia": "Add audio or video",
+    "mediaHint": "Audio and video files are transcribed on this computer, then read as sources.",
+    "mediaList": "Audio and video files",
+    "mediaPickError": "Couldn't choose the file: {message}",
+    "notMedia": "{name} isn't an audio or video file the Workshop can transcribe.",
+    "tooManyMedia": {
+      "one": "At most {count} audio or video file",
+      "other": "At most {count} audio or video files"
+    },
+    "link": "Add a link",
+    "linkPlaceholder": "https://… (a web page or a video)",
+    "linkAdd": "Add",
+    "linkHint": "A web page is read; a video is transcribed. Change the kind if the Workshop guessed wrong.",
+    "linksList": "Links",
+    "linkKind": "Kind of {url}",
+    "linkKinds": {
+      "page": "Web page",
+      "media": "Video or audio"
+    },
+    "removeLink": "Remove {url}",
+    "linkDuplicate": "This link is already in the list.",
+    "tooManyLinks": {
+      "one": "At most {count} link",
+      "other": "At most {count} links"
+    },
+    "researchWebOff": "{strategy} (web search is off)",
+    "researchWebOffHint": "Documented research needs the web: turn on “Web search” in the Workshop settings to use it.",
+    "documentsNeedSource": "Document analysis needs at least one source: attach a document, an audio or video file, or add a link."
   },
   "states": {
     "queued": "Queued",
@@ -151,7 +179,53 @@
     "deleteKeep": "Keep the files",
     "deleteFiles": "Delete the files too",
     "task": "Task",
-    "attachments": "Attached: {names}"
+    "attachments": "Attached: {names}",
+    "links": "Links: {names}",
+    "media": "Audio and video: {names}"
+  },
+  "sources": {
+    "title": "Sources",
+    "number": "Source {number}",
+    "kinds": {
+      "file": "Document",
+      "page": "Web page",
+      "media": "Audio or video"
+    },
+    "chars": {
+      "one": "{count} character",
+      "other": "{count} characters"
+    },
+    "pending": "Not read yet",
+    "notRead": "Not read",
+    "failed": "Couldn't be used",
+    "getDictationModel": "Install a dictation model",
+    "failures": {
+      "timeout": "The site took too long to answer.",
+      "blocked": "The site refused to be read.",
+      "notFound": "The page doesn't exist (or no longer does).",
+      "tooLarge": "The page is too big to be read.",
+      "empty": "No text could be read from it.",
+      "io": "The site couldn't be reached.",
+      "webOff": "Web search is turned off in the Workshop settings.",
+      "search": "The web search failed.",
+      "generic": "It couldn't be read.",
+      "transcription": {
+        "noModel": "No dictation model is installed, so nothing can be transcribed.",
+        "modelNotInstalled": "The dictation model chosen for transcriptions is no longer installed.",
+        "unsupported": "This computer can't run the transcription.",
+        "cannotOpen": "The file couldn't be opened.",
+        "unsupportedFormat": "This file format can't be transcribed.",
+        "unsupportedCodec": "The audio of this file is in a format that can't be read.",
+        "noAudioTrack": "This file has no sound to transcribe.",
+        "damaged": "The file is damaged.",
+        "tooLong": "The recording is too long to be transcribed.",
+        "tooLarge": "The file is too big to be transcribed.",
+        "fetch": "The video couldn't be downloaded.",
+        "noSpeech": "No speech was heard in it.",
+        "cancelled": "Its transcription was stopped.",
+        "generic": "The transcription failed."
+      }
+    }
   },
   "plan": {
     "title": "Plan",
@@ -209,7 +283,13 @@
     "assembling": "Putting the parts together…",
     "checkingWhole": "Checking the whole document…",
     "proofreading": "Proofreading the language (passage {number})…",
-    "delivering": "Writing the files to the project folder…"
+    "delivering": "Writing the files to the project folder…",
+    "transcribing": "Transcribing “{name}”…",
+    "readingPage": "Reading {url}…",
+    "writingQuestions": "Writing the research questions…",
+    "searching": "Searching the web (search {n} of {total})…",
+    "readingSource": "Reading source {source} and taking notes (passage {chunk} of {chunks})…",
+    "completingNotes": "Completing the notes on source {source} (passage {chunk})…"
   },
   "engines": {
     "image": "the image engine",
@@ -274,7 +354,9 @@
     "model": "Model: {model}.",
     "modelWarnings": "Model: {model}. {warnings}",
     "finishedDone": "Project done.",
-    "finishedFailed": "Project failed."
+    "finishedFailed": "Project failed.",
+    "sourceReady": "Source {number} ready: {name}.",
+    "sourceFailed": "Source not usable: {name}. {reason}"
   },
   "needYou": {
     "banner": "I need you",
@@ -319,7 +401,9 @@
         "generic": "Use a tool"
       },
       "allow": "Allow",
-      "deny": "Don't allow"
+      "deny": "Don't allow",
+      "searchHint": "The project wants to run these searches, then read the pages it finds. If you don't allow them, it stops: documented research can't be done without the web.",
+      "queries": "Searches to run"
     }
   },
   "report": {
@@ -357,7 +441,28 @@
     "warnings": "Along the way",
     "proofread": "Language proofreading: {blocks} passages read, {changed} corrected, {rejected} corrections set aside.",
     "parts": "Parts",
-    "fixed": "corrected"
+    "fixed": "corrected",
+    "sources": "Sources",
+    "cited": "cited",
+    "notCited": "not cited",
+    "sourceWhole": "given whole to the model",
+    "sourcePassages": {
+      "one": "read through notes, in {count} passage",
+      "other": "read through notes, in {count} passages"
+    },
+    "sourceNotes": {
+      "one": "{count} note",
+      "other": "{count} notes"
+    },
+    "sourceQuotesDropped": {
+      "one": "{count} quote removed from the notes (not found in its passage)",
+      "other": "{count} quotes removed from the notes (not found in their passage)"
+    },
+    "sourceCoverage": "{missing} of its {total} names and years appear in no note",
+    "quotes": "Quoted passages looked up in the sources: {checked}; found word for word: {found}.",
+    "figures": "Numbers looked up in the sources: {checked}; absent from every source: {missing}.",
+    "readByNotes": "The sources were too long to be given whole to the model: it read them passage by passage and worked from its notes.",
+    "sourcesFailed": "Sources that couldn't be read or transcribed (the work was done without them):"
   },
   "checks": {
     "criterion": "Criterion {id}",
@@ -376,7 +481,13 @@
       "copiedRemark": "Judge's remark copied into the text",
       "contradiction": "Contradiction between parts",
       "contradictions": "Contradictions between parts",
-      "generic": "Check by the program"
+      "generic": "Check by the program",
+      "quote": "Quote not found word for word in the sources",
+      "citation": "Reference to a source that doesn't exist",
+      "uncited": "No reference to any source",
+      "figure": "Number absent from the sources",
+      "quoteRemoved": "Quotation marks removed: the passage isn't in the sources",
+      "citationRemoved": "Reference removed: no such source"
     },
     "units": {
       "words": {
@@ -441,7 +552,17 @@
     "proofreadRejected": "A language correction was set aside: it changed too much.",
     "surgeryNotFound": "A sentence to correct wasn't found in the text.",
     "surgeryRejected": "A sentence correction went too far: the text was kept.",
-    "generic": "Something unexpected happened; the project went on."
+    "generic": "Something unexpected happened; the project went on.",
+    "sourceFailed": "A source couldn't be read or transcribed: the project went on without it.",
+    "pageSkipped": "A page found by the search couldn't be read: it was skipped.",
+    "pageCut": "A page was too long: only its first 200,000 characters were read.",
+    "searchFailed": "A web search failed: the project went on with the others.",
+    "fewSources": "Few pages could be read: the research rests on fewer than four.",
+    "quotesDropped": "Some quotes noted while reading weren't found in their passage: they were removed from the notes.",
+    "notesCapped": "A passage held more facts than the notes can take: some may be missing.",
+    "readingFailed": "A passage of a source couldn't be read into notes.",
+    "questionsFallback": "The research questions were unreadable: the task itself was used as the search.",
+    "noSources": "Document analysis was chosen but nothing was attached: the general strategy was used."
   },
   "errors": {
     "strategyNotYet": "This kind of project isn't available yet.",
@@ -460,6 +581,9 @@
     "engine": "The model engine stopped working.",
     "connection": "The connection to the model was lost.",
     "account": "The cloud account refused the request.",
-    "unknown": "Something went wrong."
+    "unknown": "Something went wrong.",
+    "webOff": "Documented research needs the web, and web search is turned off in the Workshop settings.",
+    "webDenied": "The web searches weren't allowed: documented research can't be done without them.",
+    "noSources": "No source could be read: the project had nothing to work from."
   }
 }

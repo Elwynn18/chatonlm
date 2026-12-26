@@ -19,6 +19,7 @@ use crate::inference::{Content, FinishReason, Message, Usage};
 use crate::workshop::pipeline::host::{Host, HostFuture};
 use crate::workshop::pipeline::model::{Model, OnDelta};
 use crate::workshop::pipeline::prompts::{DIRECT_SYSTEM, SECTION_SYSTEM};
+use crate::workshop::pipeline::tools::{Hit, Media, PageText, ToolError, Tools, Transcript};
 use crate::workshop::pipeline::types::{
     Answer, Autonomy, EventKind, ProjectInfo, Question, StateKey, Strategy,
 };
@@ -32,7 +33,7 @@ pub struct Req {
     /// `strategy`, `spec`, `plan`, `planJudge`, `formJudge`, `factJudge`,
     /// `refusal`, `split`, `card`, `contradictions`, `surgery`, `direct`,
     /// `directFix`, `section`, `fix`, `proofread` (son `user` : le passage,
-    /// sans balises).
+    /// sans balises) ; lot 4 : `notes`, `notesMore`, `questions`.
     pub role: String,
     pub user: String,
     pub temperature: f32,
@@ -57,6 +58,45 @@ impl Req {
     pub fn about(&self, title: &str) -> bool {
         self.section().as_deref() == Some(title)
     }
+
+    /// Passage à lire d'une requête de notes (entre la ligne de la balise
+    /// `<passage source="n" name="…">` et `</passage>`).
+    pub fn passage(&self) -> &str {
+        self.user
+            .split("<passage ")
+            .nth(1)
+            .and_then(|rest| rest.split_once('\n'))
+            .and_then(|(_, rest)| rest.split("\n</passage>").next())
+            .unwrap_or("")
+    }
+
+    /// Numéro de la source d'une requête de notes (« SOURCE [n] »).
+    pub fn source(&self) -> u32 {
+        self.user
+            .split("SOURCE [")
+            .nth(1)
+            .and_then(|rest| rest.split(']').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0)
+    }
+}
+
+/// Une note de lecture (réponse du modèle).
+pub fn note(fact: &str, quote: &str, study: &str, year: &str) -> Value {
+    json!({"fact": fact, "quote": quote, "study": study, "year": year, "authors": "",
+           "figures": []})
+}
+
+/// Premiers mots d'un passage (une citation exacte), sans titre.
+pub fn opening(passage: &str, words: usize) -> String {
+    passage
+        .lines()
+        .find(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .unwrap_or("")
+        .split(' ')
+        .take(words)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Réponse scénarisée.
@@ -282,6 +322,18 @@ impl FakeModel {
             }
             // Le passage rendu tel quel.
             "proofread" => Reply::Text(req.user.clone()),
+            // Une note par passage : son début, cité mot pour mot.
+            "notes" => {
+                let quote = opening(req.passage(), 8);
+                Reply::Json(json!({"notes": [note(
+                    &format!("La source {} dit : {quote}.", req.source()),
+                    &quote, "", "")]}))
+            }
+            "notesMore" => Reply::Json(json!({"notes": []})),
+            "questions" => Reply::Json(json!({"analysis": "a", "questions": [
+                {"question": "Que mesure-t-on ?", "queries": ["mesure contexte", "context length benchmark"]},
+                {"question": "Quelles limites ?", "queries": ["limites contexte"]},
+                {"question": "Quelles pratiques ?", "queries": ["pratiques contexte"]}]})),
             "direct" | "directFix" => {
                 Reply::Text(format!("# Guide du balcon\n\n{}", filler(self.length)))
             }
@@ -412,6 +464,9 @@ impl FakeHost {
                 autonomy,
                 app_language: "fr".into(),
                 dir: std::path::PathBuf::from("/nowhere"),
+                links: Vec::new(),
+                media: Vec::new(),
+                web: false,
             },
             state: Mutex::new(BTreeMap::new()),
             events: Mutex::new(Vec::new()),
@@ -548,5 +603,175 @@ impl Host for FakeHost {
     fn name_project<'a>(&'a self, title: &'a str) -> HostFuture<'a, ()> {
         self.names.lock().unwrap().push(title.to_owned());
         Box::pin(async {})
+    }
+}
+
+/// Faux outils en mémoire : pages, recherches et transcriptions données
+/// d'avance ; journal des appels (« search:… », « read:… »,
+/// « transcribe:… »).
+#[derive(Default)]
+pub struct FakeTools {
+    pub pages: Mutex<HashMap<String, Result<PageText, String>>>,
+    pub searches: Mutex<HashMap<String, Result<Vec<Hit>, String>>>,
+    pub transcripts: Mutex<HashMap<String, Result<Transcript, String>>>,
+    pub log: Mutex<Vec<String>>,
+    /// Au k-ième appel (0 : le premier) : jeton annulé, outil interrompu.
+    interrupt: Option<(usize, CancellationToken)>,
+    /// Lecture de cette adresse : jeton annulé, échec de ce code.
+    stop: Option<(String, CancellationToken, String)>,
+}
+
+impl FakeTools {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn interrupted_at(mut self, k: usize, token: CancellationToken) -> Self {
+        self.interrupt = Some((k, token));
+        self
+    }
+
+    /// Une page lisible.
+    pub fn page(self, url: &str, title: &str, text: &str) -> Self {
+        self.pages.lock().unwrap().insert(
+            url.to_owned(),
+            Ok(PageText {
+                url: url.to_owned(),
+                title: title.to_owned(),
+                text: text.to_owned(),
+                truncated: false,
+            }),
+        );
+        self
+    }
+
+    /// La page `url` (déjà donnée) dépassait la borne de lecture.
+    pub fn truncated(self, url: &str) -> Self {
+        if let Some(Ok(page)) = self.pages.lock().unwrap().get_mut(url) {
+            page.truncated = true;
+        }
+        self
+    }
+
+    /// Lire `url` annule le projet, et l'outil rend alors ce code (un outil
+    /// interrompu ne rend pas toujours `cancelled` : délai, entrée-sortie).
+    pub fn stopping_at(mut self, url: &str, token: CancellationToken, code: &str) -> Self {
+        self.stop = Some((url.to_owned(), token, code.to_owned()));
+        self
+    }
+
+    /// Une page en échec.
+    pub fn broken(self, url: &str, code: &str) -> Self {
+        self.pages
+            .lock()
+            .unwrap()
+            .insert(url.to_owned(), Err(code.to_owned()));
+        self
+    }
+
+    /// Résultats d'une requête (adresses ; titre « Titre <adresse> »).
+    pub fn results(self, query: &str, urls: &[&str]) -> Self {
+        let hits = urls
+            .iter()
+            .map(|url| Hit {
+                title: format!("Titre {url}"),
+                url: (*url).to_owned(),
+                snippet: String::new(),
+            })
+            .collect();
+        self.searches
+            .lock()
+            .unwrap()
+            .insert(query.to_owned(), Ok(hits));
+        self
+    }
+
+    pub fn failing_search(self, query: &str, code: &str) -> Self {
+        self.searches
+            .lock()
+            .unwrap()
+            .insert(query.to_owned(), Err(code.to_owned()));
+        self
+    }
+
+    /// Transcription d'une adresse ou d'un fichier (par son nom).
+    pub fn transcript(self, key: &str, title: &str, text: &str) -> Self {
+        self.transcripts.lock().unwrap().insert(
+            key.to_owned(),
+            Ok(Transcript {
+                title: title.to_owned(),
+                text: text.to_owned(),
+            }),
+        );
+        self
+    }
+
+    pub fn calls(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+
+    /// Note l'appel ; `Err` : interrompu.
+    fn enter(&self, call: String) -> Result<(), ToolError> {
+        let k = {
+            let mut log = self.log.lock().unwrap();
+            log.push(call);
+            log.len() - 1
+        };
+        if let Some((at, token)) = &self.interrupt
+            && k == *at
+        {
+            token.cancel();
+            return Err(ToolError::new("cancelled"));
+        }
+        Ok(())
+    }
+}
+
+impl Tools for FakeTools {
+    fn search<'a>(
+        &'a self,
+        query: &'a str,
+        _lang: &'a str,
+    ) -> HostFuture<'a, Result<Vec<Hit>, ToolError>> {
+        Box::pin(async move {
+            self.enter(format!("search:{query}"))?;
+            match self.searches.lock().unwrap().get(query) {
+                Some(Ok(hits)) => Ok(hits.clone()),
+                Some(Err(code)) => Err(ToolError::new(code.clone())),
+                None => Ok(Vec::new()),
+            }
+        })
+    }
+
+    fn read<'a>(&'a self, url: &'a str) -> HostFuture<'a, Result<PageText, ToolError>> {
+        Box::pin(async move {
+            self.enter(format!("read:{url}"))?;
+            if let Some((at, token, code)) = &self.stop
+                && at == url
+            {
+                token.cancel();
+                return Err(ToolError::new(code.clone()));
+            }
+            match self.pages.lock().unwrap().get(url) {
+                Some(Ok(page)) => Ok(page.clone()),
+                Some(Err(code)) => Err(ToolError::new(code.clone())),
+                None => Err(ToolError::new("notFound")),
+            }
+        })
+    }
+
+    fn transcribe<'a>(&'a self, media: Media<'a>) -> HostFuture<'a, Result<Transcript, ToolError>> {
+        Box::pin(async move {
+            let key = match media {
+                Media::Url(url) => url.to_owned(),
+                Media::File(file) => file.name.clone(),
+            };
+            self.enter(format!("transcribe:{key}"))?;
+            match self.transcripts.lock().unwrap().get(&key) {
+                Some(Ok(transcript)) => Ok(transcript.clone()),
+                Some(Err(code)) => Err(ToolError::new(code.clone())),
+                None => Err(ToolError::new("transcription.noModel")),
+            }
+        })
     }
 }

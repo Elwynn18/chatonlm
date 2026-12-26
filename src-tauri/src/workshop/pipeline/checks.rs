@@ -845,6 +845,21 @@ pub fn problems(checks: &[Check], questions: &[Question], target: Option<u32>) -
                 "remove the words \"{}\": they mean nothing to the reader",
                 check.evidence
             ),
+            (CheckMethod::Program, "quote") => format!(
+                "the passage «{}» is between quotation marks but these words are not found in \
+                 any source: quote the source exactly, word for word, or remove the quotation \
+                 marks and say it in your own words",
+                check.where_.as_deref().unwrap_or("")
+            ),
+            (CheckMethod::Program, "citation") => format!(
+                "the reference {} matches no source: use only the numbers of the sources given, \
+                 or remove the reference",
+                check.where_.as_deref().unwrap_or("")
+            ),
+            (CheckMethod::Program, "uncited") => "the text cites no source: follow each fact \
+                                                  taken from a source with its reference [n], n \
+                                                  being the number of the source"
+                .into(),
             (CheckMethod::Program, other) => match measure::read_evidence(&check.evidence) {
                 Some((have, wanted)) => measure_problem(other, have, &wanted),
                 None => other.to_owned(),
@@ -881,6 +896,21 @@ pub fn flagged(strays: &[Stray]) -> Vec<String> {
                 "the text cites «{}» together with items of the list «{}» retained for the whole \
                  document, but «{}» is not in that list",
                 s.item, s.list, s.item
+            )
+        })
+        .collect()
+}
+
+/// Nombres absents des sources (vérifications `figure`), pour le juge
+/// d'exactitude.
+pub fn flagged_figures(checks: &[Check]) -> Vec<String> {
+    checks
+        .iter()
+        .filter(|c| c.criterion == "figure" && !c.passed)
+        .map(|c| {
+            format!(
+                "the figure «{}» appears in none of the sources: check where it comes from",
+                c.evidence
             )
         })
         .collect()

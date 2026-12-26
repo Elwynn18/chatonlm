@@ -3,7 +3,8 @@
 // (`WorkshopNotice`, débit borné). La base du moteur est la source de vérité :
 // liste (`workshop_list`), projet (`workshop_get`), journal
 // (`workshop_events`, lu par morceaux après le dernier numéro connu),
-// parties (`workshop_parts`, `workshop_part`) et réglages.
+// parties (`workshop_parts`, `workshop_part`), sources lues
+// (`workshop_sources`) et réglages.
 //
 // Avis reçu pendant une lecture : React Query v5 ne relance pas une
 // première lecture en cours (sans données), il la reprend ; l'avis serait
@@ -29,7 +30,9 @@ import {
   workshopList,
   workshopPart,
   workshopParts,
+  workshopMediaExtensions,
   workshopSettings,
+  workshopSources,
   workshopSpec,
 } from "@/lib/ipc";
 
@@ -44,6 +47,8 @@ export const workshopEventsKey = (id: number) =>
   ["workshop", "events", id] as const;
 export const workshopSpecKey = (id: number) =>
   ["workshop", "spec", id] as const;
+export const workshopSourcesKey = (id: number) =>
+  ["workshop", "sources", id] as const;
 export const workshopPartsKey = (id: number) =>
   ["workshop", "parts", id] as const;
 /** Toutes les parties lues d'un projet (préfixe de `workshopPartKey`). */
@@ -152,6 +157,30 @@ export function useWorkshopParts(id: number) {
   });
 }
 
+/** Sources lues du projet (sauvées par le moteur), par numéro. */
+export function useWorkshopSources(id: number) {
+  return useQuery({
+    queryKey: workshopSourcesKey(id),
+    queryFn: () => workshopSources(id),
+    retry: false,
+  });
+}
+
+/**
+ * Extensions des fichiers audio et vidéo (liste du moteur, fixe le temps
+ * d'une session) ; vide tant qu'elle n'est pas lue.
+ */
+export function useMediaExtensions(): readonly string[] {
+  const extensions = useQuery({
+    queryKey: ["workshop", "mediaExtensions"],
+    queryFn: workshopMediaExtensions,
+    staleTime: Infinity,
+  });
+  return extensions.data ?? NO_EXTENSIONS;
+}
+
+const NO_EXTENSIONS: readonly string[] = [];
+
 /** Une partie : texte sauvé et vérifications (`enabled` faux : rien). */
 export function useWorkshopPart(id: number, brickId: number | null) {
   return useQuery({
@@ -224,6 +253,7 @@ export function applyNotice(client: QueryClient, notice: WorkshopNotice) {
     void client.resetQueries({ queryKey: workshopProjectKey(id) });
     client.removeQueries({ queryKey: workshopEventsKey(id) });
     client.removeQueries({ queryKey: workshopPartsKey(id) });
+    client.removeQueries({ queryKey: workshopSourcesKey(id) });
     client.removeQueries({ queryKey: workshopSpecKey(id) });
     client.removeQueries({ queryKey: workshopPartPrefix(id) });
     return;
@@ -232,6 +262,7 @@ export function applyNotice(client: QueryClient, notice: WorkshopNotice) {
   if (notice.lastSeq !== null || notice.state !== null) {
     refresh(client, workshopEventsKey(id));
     refresh(client, workshopPartsKey(id));
+    refresh(client, workshopSourcesKey(id));
     refresh(client, workshopPartPrefix(id));
     refresh(client, workshopSpecKey(id));
   }

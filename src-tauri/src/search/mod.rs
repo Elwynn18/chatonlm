@@ -73,6 +73,8 @@ fn endpoints() -> web_search::Endpoints {
 pub struct WebSearch {
     client: web_search::Client,
     store: Store,
+    /// Pause de DuckDuckGo après un blocage (voir [`WebSearch::pause`]).
+    pause: std::time::Duration,
 }
 
 impl WebSearch {
@@ -81,9 +83,20 @@ impl WebSearch {
     }
 
     pub fn with_endpoints(store: Store, endpoints: web_search::Endpoints) -> Self {
+        Self::with_pause(store, endpoints, web_search::DUCKDUCKGO_PAUSE)
+    }
+
+    /// Comme [`WebSearch::with_endpoints`], avec la pause d'après blocage
+    /// donnée (essais : pause courte).
+    pub fn with_pause(
+        store: Store,
+        endpoints: web_search::Endpoints,
+        pause: std::time::Duration,
+    ) -> Self {
         crate::http::ensure_crypto_provider();
         let mut options = web_search::Options::new(concat!("ChatonLM/", env!("CARGO_PKG_VERSION")));
         options.endpoints = endpoints;
+        options.duckduckgo_pause = pause;
         // Essais Rust : faux moteurs, intervalle court (le rythme est essayé
         // dans le crate).
         if cfg!(test) {
@@ -92,7 +105,15 @@ impl WebSearch {
         WebSearch {
             client: web_search::Client::new(options),
             store,
+            pause,
         }
+    }
+
+    /// Temps pendant lequel DuckDuckGo n'est plus interrogé après un
+    /// blocage : une recherche faite dans ce délai est refusée sans partir.
+    /// Un travail long (Atelier) l'attend avant de réessayer.
+    pub fn pause(&self) -> std::time::Duration {
+        self.pause
     }
 
     /// Moteur personnel configuré (base illisible : aucun, DuckDuckGo seul).

@@ -158,6 +158,14 @@ impl Run<'_> {
     /// Un tour de plans (au plus 3, un par un).
     async fn plan_round(&self, strategy: Strategy, spec: &Spec, round: u8) -> Result<Plan, Stop> {
         let task = &self.project().task;
+        // Sources montrées au plan : sommaire des notes de lecture (ou les
+        // documents, s'ils tiennent à côté du plan).
+        let mut subject = format!("{task} {}", spec.goal);
+        for criterion in &spec.criteria {
+            subject.push(' ');
+            subject.push_str(&criterion.text);
+        }
+        let docs = self.docs_for_plan(&subject);
         let mut feedback: Vec<String> = Vec::new();
         let mut best: Option<(i64, Plan)> = None;
         // Aucun plan sans défaut : celui qui a le moins de défauts, s'ils ne
@@ -166,7 +174,7 @@ impl Run<'_> {
         let mut fallback: Option<(usize, Vec<&'static str>, Plan)> = None;
         for (i, temperature) in TEMPERATURES.iter().enumerate() {
             let attempt = i as u8 + 1;
-            let call = prompts::plan_call(strategy, spec, task, &feedback, *temperature);
+            let call = prompts::plan_call(strategy, spec, task, &docs, &feedback, *temperature);
             let value = soft(
                 self.json(
                     StateKey::PlanAttempt { round, attempt },

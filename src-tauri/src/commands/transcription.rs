@@ -14,15 +14,9 @@ use crate::transcription::paragraphs::{to_markdown, to_srt, to_text};
 use crate::transcription::prepare;
 use crate::transcription::synthesis::{SynthesisStatus, Synthesizer};
 use crate::transcription::{
-    ExportFormat, Transcription, TranscriptionDetail, TranscriptionItem, TranscriptionOptions,
-    TranscriptionProbe, TranscriptionRequest, TranscriptionStatus,
+    ExportFormat, MEDIA_EXTENSIONS, Transcription, TranscriptionDetail, TranscriptionItem,
+    TranscriptionOptions, TranscriptionProbe, TranscriptionRequest, TranscriptionStatus,
 };
-
-/// Extensions proposées par le sélecteur (formats lus par `media_audio`).
-const MEDIA_EXTENSIONS: &[&str] = &[
-    "mp3", "m4a", "aac", "mp4", "m4v", "mov", "mkv", "webm", "mka", "ogg", "oga", "opus", "flac",
-    "wav", "aif", "aiff", "caf",
-];
 
 /// Ouvre le sélecteur de fichiers natif (un fichier audio ou vidéo) ; le
 /// chemin choisi est remis à la transcription. `None` si l'utilisateur

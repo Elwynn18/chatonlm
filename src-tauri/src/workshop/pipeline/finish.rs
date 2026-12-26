@@ -4,12 +4,15 @@
 //! repliés, relecture de la langue (`language_pass`), livraison du livrable
 //! et du rapport (JSON `Report` + `.atelier/rapport.md` dans la langue de
 //! sortie : « à revoir », affirmations douteuses et signalements listés à
-//! part). Ce qui n'a pas été vérifié est dit tel quel.
+//! part). Ce qui n'a pas été vérifié est dit tel quel. Lot 4 : citations
+//! réparées une dernière fois après la relecture, bibliographie des seules
+//! sources citées (recherche documentée), sources et décomptes au rapport.
 
 use serde_json::Value;
 
 use super::build::{BrickRecord, Progress, body_words, doc_title, reading_order};
 use super::checks::{self, Expect, WHOLE_LENGTH_TOLERANCE};
+use super::citations;
 use super::flow::{Direct, soft, whole_questions};
 use super::measure;
 use super::prompts::{self, ANSWER, THINK_PLAN};
@@ -17,7 +20,7 @@ use super::registry::{Candidate, contradiction_candidates};
 use super::text::{body_of, first_title, slug, tidy_headings, words};
 use super::types::{
     Activity, BrickKind, BrickReport, BrickState, Check, CheckMethod, Phase, Plan, Report, Route,
-    Spec, StateKey, Strategy,
+    SourceKind, SourceReport, Spec, StateKey, Strategy,
 };
 use super::{Run, Stop};
 use crate::i18n::t;
@@ -126,6 +129,9 @@ struct Labels {
     parts: &'static str,
     words: &'static str,
     criteria: &'static str,
+    /// Critères communs à tout livrable (codes `language`, `register`).
+    language: &'static str,
+    register: &'static str,
     sections: &'static str,
     review: &'static str,
     unchecked: &'static str,
@@ -161,6 +167,8 @@ fn labels(language: &str) -> Labels {
             parts: "Écrit partie par partie, selon un plan, puis assemblé et vérifié.",
             words: "Longueur",
             criteria: "Critères d'acceptation",
+            language: "Le texte est écrit dans la langue demandée.",
+            register: "Le texte s'adresse au lecteur de la même façon partout.",
             sections: "Parties",
             review: "À revoir",
             unchecked: "Non vérifié",
@@ -202,6 +210,8 @@ fn labels(language: &str) -> Labels {
             parts: "Escrito parte por parte según un plan, luego ensamblado y verificado.",
             words: "Extensión",
             criteria: "Criterios de aceptación",
+            language: "El texto está escrito en el idioma pedido.",
+            register: "El texto se dirige al lector de la misma forma en todas partes.",
             sections: "Partes",
             review: "Por revisar",
             unchecked: "No verificado",
@@ -243,6 +253,8 @@ fn labels(language: &str) -> Labels {
             parts: "Written part by part from a plan, then assembled and checked.",
             words: "Length",
             criteria: "Acceptance criteria",
+            language: "The text is written in the requested language.",
+            register: "The text addresses the reader the same way throughout.",
             sections: "Parts",
             review: "To review",
             unchecked: "Not checked",
@@ -278,6 +290,259 @@ fn labels(language: &str) -> Labels {
             proofread_rejected: "corrections set aside by the safeguard",
         },
     }
+}
+
+/// Libellés des sources dans le rapport lisible (lot 4). i18n-ignore :
+/// contenu du livrable, comme [`Labels`].
+struct SourceLabels {
+    title: &'static str,
+    kinds: [&'static str; 3],
+    cited: &'static str,
+    not_cited: &'static str,
+    notes: &'static str,
+    dropped: &'static str,
+    by_notes: &'static str,
+    /// Couverture : « noms et années repris dans les notes ».
+    coverage: &'static str,
+    quotes: &'static str,
+    figures: &'static str,
+    /// Source donnée qui a manqué : « non lue ».
+    failed: &'static str,
+    /// Avertissements : `fewSources`, `sourceFailed`, `pageSkipped`,
+    /// `searchFailed`, `notesCapped`, `quotesDropped`, `pageCut`.
+    warnings: [(&'static str, &'static str); 7],
+    /// Vérifications des sources, en clair : `quote`, `citation`,
+    /// `uncited`, `figure`, `quoteRemoved`, `citationRemoved`.
+    checks: [(&'static str, &'static str); 6],
+}
+
+fn source_labels(language: &str) -> SourceLabels {
+    match language {
+        "fr" => SourceLabels {
+            title: "Sources",
+            kinds: ["document", "page", "enregistrement"],
+            cited: "citée",
+            not_cited: "non citée",
+            notes: "notes",
+            dropped: "citations introuvables dans la source, retirées des notes",
+            by_notes: "Les sources étaient trop longues pour être montrées entières au modèle : elles ont été lues par notes (dossier .atelier/notes).",
+            coverage: "noms et années de la source repris dans les notes",
+            quotes: "Passages entre guillemets retrouvés mot pour mot dans les sources",
+            figures: "Nombres du livrable absents de toutes les sources",
+            failed: "n'a pas pu être lue ou transcrite",
+            warnings: [
+                (
+                    "fewSources",
+                    "Peu de sources ont pu être lues : la recherche est mince.",
+                ),
+                (
+                    "sourceFailed",
+                    "Une source donnée n'a pas pu être lue ou transcrite : le travail s'est fait sans elle.",
+                ),
+                ("pageSkipped", "Des pages trouvées n'ont pas pu être lues."),
+                ("searchFailed", "Une recherche web a échoué."),
+                (
+                    "notesCapped",
+                    "Un passage très dense n'a pas pu être noté en entier.",
+                ),
+                (
+                    "quotesDropped",
+                    "Des citations notées à la lecture étaient introuvables dans leur source : elles ont été retirées.",
+                ),
+                (
+                    "pageCut",
+                    "Une page très longue n'a pas été lue jusqu'au bout : sa fin manque aux sources.",
+                ),
+            ],
+            checks: [
+                (
+                    "quote",
+                    "passage entre guillemets introuvable dans les sources",
+                ),
+                ("citation", "renvoi à une source qui n'existe pas"),
+                ("uncited", "aucun renvoi à une source"),
+                ("figure", "nombre absent de toutes les sources"),
+                (
+                    "quoteRemoved",
+                    "passage introuvable dans les sources : guillemets retirés",
+                ),
+                (
+                    "citationRemoved",
+                    "renvoi à une source qui n'existe pas : retiré",
+                ),
+            ],
+        },
+        "es" => SourceLabels {
+            title: "Fuentes",
+            kinds: ["documento", "página", "grabación"],
+            cited: "citada",
+            not_cited: "no citada",
+            notes: "notas",
+            dropped: "citas no encontradas en la fuente, retiradas de las notas",
+            by_notes: "Las fuentes eran demasiado largas para mostrarse enteras al modelo: se leyeron por notas (carpeta .atelier/notes).",
+            coverage: "nombres y años de la fuente recogidos en las notas",
+            quotes: "Pasajes entre comillas encontrados palabra por palabra en las fuentes",
+            figures: "Números del documento ausentes de todas las fuentes",
+            failed: "no se pudo leer ni transcribir",
+            warnings: [
+                (
+                    "fewSources",
+                    "Se pudieron leer pocas fuentes: la búsqueda es escasa.",
+                ),
+                (
+                    "sourceFailed",
+                    "Una fuente dada no se pudo leer o transcribir: el trabajo se hizo sin ella.",
+                ),
+                (
+                    "pageSkipped",
+                    "Algunas páginas encontradas no se pudieron leer.",
+                ),
+                ("searchFailed", "Una búsqueda web falló."),
+                (
+                    "notesCapped",
+                    "Un pasaje muy denso no se pudo anotar entero.",
+                ),
+                (
+                    "quotesDropped",
+                    "Algunas citas anotadas al leer no se encontraron en su fuente: se retiraron.",
+                ),
+                (
+                    "pageCut",
+                    "Una página muy larga no se leyó hasta el final: su final falta en las fuentes.",
+                ),
+            ],
+            checks: [
+                (
+                    "quote",
+                    "pasaje entre comillas no encontrado en las fuentes",
+                ),
+                ("citation", "referencia a una fuente que no existe"),
+                ("uncited", "ninguna referencia a una fuente"),
+                ("figure", "número ausente de todas las fuentes"),
+                (
+                    "quoteRemoved",
+                    "pasaje no encontrado en las fuentes: comillas retiradas",
+                ),
+                (
+                    "citationRemoved",
+                    "referencia a una fuente que no existe: retirada",
+                ),
+            ],
+        },
+        _ => SourceLabels {
+            title: "Sources",
+            kinds: ["document", "page", "recording"],
+            cited: "cited",
+            not_cited: "not cited",
+            notes: "notes",
+            dropped: "quotes not found in the source, removed from the notes",
+            by_notes: "The sources were too long to be shown whole to the model: they were read through notes (folder .atelier/notes).",
+            coverage: "names and years of the source taken up in the notes",
+            quotes: "Quoted passages found word for word in the sources",
+            figures: "Figures of the deliverable found in none of the sources",
+            failed: "could not be read or transcribed",
+            warnings: [
+                (
+                    "fewSources",
+                    "Few sources could be read: the research is thin.",
+                ),
+                (
+                    "sourceFailed",
+                    "A source that was given could not be read or transcribed: the work was done without it.",
+                ),
+                (
+                    "pageSkipped",
+                    "Some pages that were found could not be read.",
+                ),
+                ("searchFailed", "A web search failed."),
+                (
+                    "notesCapped",
+                    "A very dense passage could not be noted in full.",
+                ),
+                (
+                    "quotesDropped",
+                    "Some quotes noted while reading were not found in their source: they were removed.",
+                ),
+                (
+                    "pageCut",
+                    "A very long page was not read to its end: its end is missing from the sources.",
+                ),
+            ],
+            checks: [
+                ("quote", "quoted passage not found in the sources"),
+                ("citation", "reference to a source that does not exist"),
+                ("uncited", "no reference to any source"),
+                ("figure", "figure found in none of the sources"),
+                (
+                    "quoteRemoved",
+                    "passage not found in the sources: quotation marks removed",
+                ),
+                (
+                    "citationRemoved",
+                    "reference to a source that does not exist: removed",
+                ),
+            ],
+        },
+    }
+}
+
+/// Section « Sources » du rapport lisible (vide : aucune source, lue ou
+/// manquée). Les sources données qui ont manqué sont nommées à la suite.
+fn sources_markdown(report: &Report, language: &str) -> String {
+    if report.sources.is_empty() && report.sources_failed.is_empty() {
+        return String::new();
+    }
+    let l = source_labels(language);
+    let mut out = format!("\n## {}\n\n", l.title);
+    if report.read_by_notes {
+        out.push_str(&format!("{}\n\n", l.by_notes));
+    }
+    for source in &report.sources {
+        let kind = match source.kind {
+            SourceKind::File => l.kinds[0],
+            SourceKind::Page => l.kinds[1],
+            SourceKind::Media => l.kinds[2],
+        };
+        out.push_str(&format!("- [{}] {}", source.n, source.name));
+        if let Some(url) = &source.url {
+            out.push_str(&format!(" — {url}"));
+        }
+        out.push_str(&format!(
+            " ({kind}, {})",
+            if source.cited { l.cited } else { l.not_cited }
+        ));
+        if source.chunks > 0 {
+            out.push_str(&format!(" ; {} {}", source.notes, l.notes));
+        }
+        if source.landmarks > 0 {
+            out.push_str(&format!(
+                " ; {} : {} / {}",
+                l.coverage,
+                source.landmarks.saturating_sub(source.landmarks_missing),
+                source.landmarks
+            ));
+        }
+        if source.quotes_dropped > 0 {
+            out.push_str(&format!(" ; {} {}", source.quotes_dropped, l.dropped));
+        }
+        out.push('\n');
+    }
+    for name in &report.sources_failed {
+        out.push_str(&format!("- {name} — {}\n", l.failed));
+    }
+    if report.quotes_checked > 0 {
+        out.push_str(&format!(
+            "\n{} : {} / {}\n",
+            l.quotes, report.quotes_found, report.quotes_checked
+        ));
+    }
+    if report.figures_checked > 0 {
+        out.push_str(&format!(
+            "\n{} : {} / {}\n",
+            l.figures, report.figures_missing, report.figures_checked
+        ));
+    }
+    out
 }
 
 fn state_index(state: BrickState) -> usize {
@@ -335,14 +600,27 @@ pub(super) fn report_markdown(report: &Report, spec: &Spec) -> String {
             && c.method == CheckMethod::Program
             && c.evidence.ends_with(" words")
     });
+    // Les vérifications des sources (citation retirée, renvoi inconnu…) ne
+    // sont pas des critères : elles sont dites en clair plus bas.
+    let source_codes = source_labels(&spec.language).checks;
     for check in report.checks.iter().filter(|c| {
-        c.method != CheckMethod::FactJudge && !(words_measured && c.criterion == "length")
+        c.method != CheckMethod::FactJudge
+            && !(words_measured && c.criterion == "length")
+            && !(c.method == CheckMethod::Program
+                && source_codes.iter().any(|(code, _)| *code == c.criterion))
     }) {
         let text = spec
             .criteria
             .iter()
             .find(|c| c.id == check.criterion)
-            .map_or(check.criterion.as_str(), |c| c.text.as_str());
+            .map_or_else(
+                || match check.criterion.as_str() {
+                    "language" => l.language,
+                    "register" => l.register,
+                    other => other,
+                },
+                |c| c.text.as_str(),
+            );
         out.push_str(&format!(
             "- {} {} — {} ({})\n",
             if check.passed { "✓" } else { "✗" },
@@ -371,9 +649,15 @@ pub(super) fn report_markdown(report: &Report, spec: &Spec) -> String {
         .chain(report.bricks.iter().flat_map(|b| b.checks.iter()))
         .filter(|c| !c.passed && !checks::is_unavailable(c))
         .collect();
+    let source_checks = source_labels(&spec.language).checks;
     let line = |check: &Check| {
         let place = check.where_.as_deref().unwrap_or(&check.criterion);
-        format!("- {place} — {} ({})", check.evidence, method(check.method))
+        // Vérifications des sources : dites en clair, pas par leur code.
+        let found = source_checks
+            .iter()
+            .find(|(code, _)| check.method == CheckMethod::Program && *code == check.criterion)
+            .map_or(check.evidence.as_str(), |(_, text)| *text);
+        format!("- {place} — {found} ({})", method(check.method))
     };
     let review: Vec<String> = all
         .iter()
@@ -409,24 +693,42 @@ pub(super) fn report_markdown(report: &Report, spec: &Spec) -> String {
     if !flags.is_empty() {
         out.push_str(&format!("\n## {}\n\n{}\n", l.flags, flags.join("\n")));
     }
-    out.push_str(&format!("\n## {}\n\n- {}\n", l.unchecked, l.sources));
+    out.push_str(&sources_markdown(report, &spec.language));
+    out.push_str(&format!("\n## {}\n\n", l.unchecked));
+    // « Faits jugés sans source » : seulement quand aucune source n'a été
+    // fournie (un rapport d'avant le lot 4 le dit toujours).
+    let mut unchecked: Vec<&str> = Vec::new();
+    if report.not_checked.iter().any(|c| c == "sources") {
+        unchecked.push(l.sources);
+    }
     if report.not_checked.iter().any(|c| c == "documents") {
-        out.push_str(&format!("- {}\n", l.documents));
+        unchecked.push(l.documents);
     }
     if report
         .not_checked
         .iter()
         .any(|c| c != "sources" && c != "documents")
     {
-        out.push_str(&format!("- {}\n", l.judge));
+        unchecked.push(l.judge);
     }
+    if unchecked.is_empty() {
+        out.push_str(l.nothing);
+        out.push('\n');
+    }
+    for line in unchecked {
+        out.push_str(&format!("- {line}\n"));
+    }
+    let source_notes = source_labels(&spec.language).warnings;
     let notes: Vec<&str> = report
         .warnings
         .iter()
         .filter_map(|w| match w.as_str() {
             "lengthCapped" => Some(l.length_capped),
             "specBestOfThree" => Some(l.spec_kept),
-            _ => None,
+            other => source_notes
+                .iter()
+                .find(|(code, _)| *code == other)
+                .map(|(_, text)| *text),
         })
         .collect();
     if !notes.is_empty() {
@@ -438,10 +740,14 @@ pub(super) fn report_markdown(report: &Report, spec: &Spec) -> String {
     out
 }
 
-/// Codes de ce qui n'a pas été vérifié ; `documents` : pièces jointes
-/// coupées dans les consignes.
-fn not_checked(checks: &[&Check], documents_cut: bool) -> Vec<String> {
-    let mut out = vec!["sources".to_owned()];
+/// Codes de ce qui n'a pas été vérifié : `sources` quand aucune source n'a
+/// été fournie (faits jugés d'après les seules connaissances du modèle) ;
+/// `documents` : sources coupées dans les consignes.
+fn not_checked(checks: &[&Check], sourced: bool, documents_cut: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if !sourced {
+        out.push("sources".to_owned());
+    }
     if documents_cut {
         out.push("documents".to_owned());
     }
@@ -546,7 +852,7 @@ impl Run<'_> {
         output: Output,
     ) -> Result<String, Stop> {
         let project = self.project();
-        let (route, title, doc, checks, on_outline, bricks) = match output {
+        let (route, title, doc, mut checks, on_outline, bricks) = match output {
             Output::Direct(direct) => {
                 let title = first_title(&direct.doc).unwrap_or_else(|| project.title.clone());
                 (
@@ -606,6 +912,60 @@ impl Run<'_> {
             activity: Activity::Delivering,
         })
         .await;
+        // Sources : une citation que l'assemblage ou la relecture a changée
+        // n'est plus mot pour mot → réparée par programme une dernière fois ;
+        // décomptes pris sur le livrable final ; en recherche documentée, la
+        // liste écrite par le modèle laisse la place à la bibliographie des
+        // seules sources citées (hors décompte des mots).
+        let (mut doc, flags) = self.repair_sources(&doc);
+        for flag in flags {
+            if !checks.contains(&flag) {
+                checks.push(flag);
+            }
+        }
+        let material = &self.material;
+        let (quotes, figures) = if self.checks_sources() {
+            (
+                citations::quote_checks(&doc, &material.corpus).1,
+                citations::figure_checks(&doc, &material.corpus).1,
+            )
+        } else {
+            Default::default()
+        };
+        let mut bibliography = None;
+        if self.cites() {
+            doc = citations::without_own_list(&doc);
+            bibliography = citations::bibliography(&doc, &material.sources, &spec.language);
+        }
+        let cited = citations::cited(&doc);
+        let sources: Vec<SourceReport> = material
+            .sources
+            .iter()
+            .map(|source| {
+                let info = source.info();
+                let read = material
+                    .read
+                    .as_ref()
+                    .and_then(|all| all.iter().find(|r| r.source == source.n));
+                SourceReport {
+                    n: info.n,
+                    kind: info.kind,
+                    name: info.name,
+                    url: info.url,
+                    chars: info.chars,
+                    chunks: read.map_or(0, |r| r.chunks),
+                    notes: read.map_or(0, |r| u32::try_from(r.notes.len()).unwrap_or(u32::MAX)),
+                    quotes_dropped: read.map_or(0, |r| r.quotes_dropped),
+                    landmarks: read.map_or(0, |r| r.landmarks),
+                    landmarks_missing: read.map_or(0, |r| r.landmarks_missing),
+                    cited: cited.contains(&source.n) || quotes.sources.contains(&source.n),
+                }
+            })
+            .collect();
+        let counted = words(doc.split_once('\n').map_or("", |(_, rest)| rest));
+        if let Some(list) = bibliography {
+            doc = format!("{}\n\n{list}\n", doc.trim_end());
+        }
         // Nom de repli sur le disque : dans la langue de l'app.
         let file = format!("{}.md", slug(&title, &t!("workshop.disk.document")));
         let all: Vec<&Check> = checks
@@ -620,9 +980,9 @@ impl Run<'_> {
             strategy,
             route,
             file: file.clone(),
-            words: words(doc.split_once('\n').map_or("", |(_, rest)| rest)),
+            words: counted,
             target_words: spec.length_words,
-            not_checked: not_checked(&all, self.attachments_cut()),
+            not_checked: not_checked(&all, !sources.is_empty(), self.attachments_cut()),
             checks,
             judged_on_outline: on_outline,
             bricks,
@@ -632,6 +992,13 @@ impl Run<'_> {
             proofread_blocks: proofread.blocks,
             proofread_changed: proofread.changed,
             proofread_rejected: proofread.rejected,
+            sources,
+            quotes_checked: quotes.checked,
+            quotes_found: quotes.found,
+            figures_checked: figures.checked,
+            figures_missing: figures.missing,
+            read_by_notes: material.by_notes(),
+            sources_failed: super::sources::failed_sources(self.host).await,
         };
         // Écriture refusée : code stable ; la raison (code du socle) part au
         // journal.
@@ -722,6 +1089,13 @@ mod tests {
             proofread_blocks: 0,
             proofread_changed: 0,
             proofread_rejected: 0,
+            sources: Vec::new(),
+            quotes_checked: 0,
+            quotes_found: 0,
+            figures_checked: 0,
+            figures_missing: 0,
+            read_by_notes: false,
+            sources_failed: Vec::new(),
         };
         let text = report_markdown(&report, &spec);
         assert!(text.starts_with("# Rapport de vérification"));
@@ -762,6 +1136,11 @@ mod tests {
                     false,
                     "Règle de pouce.",
                 ),
+                // Banc réel du 25 déc. : codes bruts « language »,
+                // « register », et une citation retirée parmi les critères.
+                check("language", CheckMethod::FormJudge, true, ""),
+                check("register", CheckMethod::FormJudge, false, ""),
+                check("quoteRemoved", CheckMethod::Program, false, "un passage"),
             ],
             judged_on_outline: false,
             bricks: Vec::new(),
@@ -772,6 +1151,13 @@ mod tests {
             proofread_blocks: 0,
             proofread_changed: 0,
             proofread_rejected: 0,
+            sources: Vec::new(),
+            quotes_checked: 0,
+            quotes_found: 0,
+            figures_checked: 0,
+            figures_missing: 0,
+            read_by_notes: false,
+            sources_failed: Vec::new(),
         };
         let text = report_markdown(&report, &spec);
         let criteria = text
@@ -780,6 +1166,16 @@ mod tests {
             .and_then(|rest| rest.split("\n## ").next())
             .unwrap();
         assert!(!criteria.contains("Transplante"), "{criteria}");
+        assert!(
+            criteria.contains("- ✓ Le texte est écrit dans la langue demandée. — tenu"),
+            "{criteria}"
+        );
+        assert!(
+            criteria
+                .contains("- ✗ Le texte s'adresse au lecteur de la même façon partout. — non tenu"),
+            "{criteria}"
+        );
+        assert!(!criteria.contains("quoteRemoved"), "{criteria}");
         assert!(!criteria.contains("- ✗ length"), "{criteria}");
         assert!(
             criteria.contains("- ✗ QUAND on lit, LE LIVRABLE DOIT lister les cultures"),

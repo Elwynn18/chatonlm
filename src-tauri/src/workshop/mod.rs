@@ -8,6 +8,11 @@
 //!   l'utilisateur, écriture sur le disque avec garde-fous [`files`]), choix
 //!   du modèle au lancement ([`model`]), branchement sur l'app ([`app`]) et
 //!   commandes `workshop_*` (`commands/workshop.rs`).
+//! - Lot 4, sources : liens et fichiers audio ou vidéo donnés à la création
+//!   ([`links`], migration 0052), outils réels d'un projet ([`tools`] :
+//!   recherche web, lecture d'une page, transcription), collecte menée avant
+//!   l'ouverture du modèle ([`app`]). Contrat :
+//!   `.tools/research/113-lot4-contrat.md`.
 //!
 //! Le moteur ne produit que des codes et des données ; les textes montrés
 //! passent par la page (lot 3) ou par `t!` (notifications, erreurs des
@@ -17,6 +22,7 @@
 
 pub(crate) mod app;
 pub(crate) mod files;
+pub(crate) mod links;
 pub(crate) mod model;
 pub(crate) mod parts;
 pub mod pipeline;
@@ -27,12 +33,15 @@ pub(crate) mod scripted;
 pub(crate) mod service;
 #[cfg(test)]
 mod tests;
+pub(crate) mod tools;
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::engine::auto::ModelWarning;
-use pipeline::types::{Answer, Autonomy, Phase, ProjectState, Question, Report, Strategy};
+use pipeline::types::{Answer, Autonomy, Link, Phase, ProjectState, Question, Report, Strategy};
+
+pub use links::{MAX_LINKS, MAX_MEDIA};
 
 pub use parts::{WorkshopPart, WorkshopPartSummary};
 pub use service::Workshop;
@@ -61,6 +70,15 @@ pub struct NewProjectRequest {
     /// (retirés de la zone) par la création.
     #[serde(default)]
     pub attachment_ids: Vec<String>,
+    /// Liens à lire (`page`) ou vidéos à transcrire (`media`), au plus
+    /// [`MAX_LINKS`] ; adresses http(s).
+    #[serde(default)]
+    pub links: Vec<Link>,
+    /// Fichiers audio ou vidéo à transcrire : chemins remis par le
+    /// sélecteur (`transcription_pick_file`) ou un dépôt natif, au plus
+    /// [`MAX_MEDIA`]. Le fichier reste où il est.
+    #[serde(default)]
+    pub media_paths: Vec<String>,
     /// Stratégie imposée ; absente : choisie par le projet.
     #[ts(optional)]
     pub strategy: Option<Strategy>,
@@ -122,6 +140,10 @@ pub struct ProjectDetail {
     pub task: String,
     /// Noms des pièces jointes, dans l'ordre.
     pub attachments: Vec<String>,
+    /// Liens donnés à la création, dans l'ordre.
+    pub links: Vec<Link>,
+    /// Noms des fichiers audio ou vidéo joints, dans l'ordre.
+    pub media: Vec<String>,
     pub question: Option<PendingQuestion>,
     /// Dernier numéro d'événement (0 : aucun).
     pub last_seq: u64,

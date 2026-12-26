@@ -36,21 +36,21 @@ use tokio_util::sync::CancellationToken;
 
 use super::model::{ChoiceError, ModelChoice};
 use super::pipeline::types::{
-    Answer, Attachment, Event, EventKind, ProjectInfo, ProjectState, Question, Report, Spec,
-    StateKey, Strategy,
+    Answer, Attachment, Event, EventKind, Link, MediaFile, ProjectInfo, ProjectState, Question,
+    Report, Source, SourceInfo, SourceKind, Spec, StateKey, Strategy,
 };
 use super::project::ProjectHost;
 use super::{
-    AnswerRequest, MAX_ATTACHMENTS, MAX_EVENTS_PER_READ, MAX_TASK_CHARS, ModelCheck,
-    NewProjectRequest, PendingQuestion, ProjectDetail, ProjectSummary, WorkshopNotice,
+    AnswerRequest, MAX_ATTACHMENTS, MAX_EVENTS_PER_READ, MAX_LINKS, MAX_MEDIA, MAX_TASK_CHARS,
+    ModelCheck, NewProjectRequest, PendingQuestion, ProjectDetail, ProjectSummary, WorkshopNotice,
     WorkshopPart, WorkshopPartSummary, WorkshopSettings, WorkshopSettingsPatch, dec, enc, files,
-    parts,
+    links, parts,
 };
 use crate::attachments::Staging;
 use crate::error::{AppError, AppResult};
 use crate::i18n::t;
 use crate::resources::Interactive;
-use crate::store::workshop::{self as db, NewProject, ProjectRow};
+use crate::store::workshop::{self as db, NewProject, NewSources, ProjectRow};
 use crate::store::{Store, now_ms};
 
 /// Délai de grâce de la priorité de l'utilisateur (choix B).
@@ -128,6 +128,9 @@ pub(crate) struct Deps {
     pub default_root: Option<PathBuf>,
     /// Attente d'une réponse avant de rendre la place ([`PARK_AFTER`]).
     pub park_after: Duration,
+    /// Le chemin a été remis à la page par le sélecteur natif ou un dépôt
+    /// (seuls ces fichiers audio ou vidéo sont acceptés à la création).
+    pub media_granted: Arc<dyn Fn(&str) -> bool + Send + Sync>,
 }
 
 /// Changement d'un projet, diffusé aux abonnés.
@@ -392,6 +395,19 @@ pub(crate) fn source_path(index: usize, filename: &str, fallback: &str) -> Strin
     )
 }
 
+/// Liens relus de la base (adresse, nature) ; une nature inconnue est
+/// ignorée.
+fn links_of(rows: Vec<(String, String)>) -> Vec<Link> {
+    rows.into_iter()
+        .filter_map(|(url, kind)| {
+            Some(Link {
+                url,
+                kind: dec(&kind)?,
+            })
+        })
+        .collect()
+}
+
 /// Dossier d'un projet à effacer : seulement un dossier (pas un lien) qui a
 /// son `.atelier/` (créé par l'Atelier).
 fn removable_project_dir(folder: &Path) -> bool {
@@ -551,13 +567,21 @@ impl Shared {
                 match row {
                     Some(row) if row.state == "queued" => {
                         db::set_state(c, id, "running", None, now_ms())?;
-                        Ok(Some((row, db::attachments(c, id)?)))
+                        Ok(Some((
+                            row,
+                            db::attachments(c, id)?,
+                            db::links(c, id)?,
+                            db::media(c, id)?,
+                            // Réglage lu à chaque lancement : un projet
+                            // repris suit le réglage du moment.
+                            db::settings(c)?.web,
+                        )))
                     }
                     _ => Ok(None),
                 }
             })
             .await;
-        let (row, attachments) = match started {
+        let (row, attachments, links, media, web) = match started {
             Ok(Some(found)) => found,
             Ok(None) => return Ending::Skipped,
             Err(error) => {
@@ -585,6 +609,12 @@ impl Shared {
             autonomy: dec(&row.autonomy).unwrap_or(super::pipeline::types::Autonomy::Ask),
             app_language: row.language.clone(),
             dir: PathBuf::from(&row.folder),
+            links: links_of(links),
+            media: media
+                .into_iter()
+                .map(|(name, path)| MediaFile { name, path })
+                .collect(),
+            web,
         };
         let host = Arc::new(ProjectHost::new(self.clone(), info, cancel.clone()));
         let folder = PathBuf::from(&row.folder);
@@ -873,7 +903,27 @@ impl Workshop {
                 max = MAX_ATTACHMENTS
             )));
         }
-        let (root, _) = self.root().await?;
+        if request.links.len() > MAX_LINKS {
+            return Err(AppError::Invalid(t!(
+                "workshop.tooManyLinks",
+                max = MAX_LINKS
+            )));
+        }
+        let project_links = links::checked(&request.links)
+            .map_err(|url| AppError::Invalid(t!("workshop.badLink", url = url)))?;
+        if request.media_paths.len() > MAX_MEDIA {
+            return Err(AppError::Invalid(t!(
+                "workshop.tooManyMedia",
+                max = MAX_MEDIA
+            )));
+        }
+        let media = self.media_files(&request.media_paths).await?;
+        let (root, settings) = self.root().await?;
+        // La recherche documentée ne peut rien sans le web : refusée ici
+        // plutôt qu'au lancement (le projet échouerait : `webOff`).
+        if request.strategy == Some(Strategy::Research) && !settings.web {
+            return Err(AppError::Invalid(t!("workshop.researchWebOff")));
+        }
         let root = root.ok_or_else(|| AppError::Invalid(t!("workshop.noFolder")))?;
         // Retirés de la zone ; remis en place si la création échoue.
         let taken = staging
@@ -941,13 +991,24 @@ impl Workshop {
             queue_seq: 0,
             created_at: now_ms(),
         };
+        let sources = NewSources {
+            attachments: sources,
+            links: project_links
+                .iter()
+                .map(|link| (link.url.clone(), enc(&link.kind)))
+                .collect(),
+            media: media
+                .into_iter()
+                .map(|file| (file.name, file.path))
+                .collect(),
+        };
         let inserted = self
             .shared
             .store
             .call(move |c| {
                 let mut new = new;
                 new.queue_seq = db::max_queue_seq(c)? + 1;
-                db::insert(c, &new, &sources)
+                db::insert_with(c, &new, &sources)
             })
             .await;
         let id = match inserted {
@@ -966,6 +1027,36 @@ impl Workshop {
         });
         self.shared.dispatch();
         Ok(id)
+    }
+
+    /// Fichiers audio ou vidéo d'un nouveau projet : chemins remis à la page
+    /// (sélecteur, dépôt), extension d'un média, fichier ordinaire présent ;
+    /// doublons retirés. Refus : message traduit qui nomme le fichier.
+    async fn media_files(&self, paths: &[String]) -> AppResult<Vec<MediaFile>> {
+        let mut files: Vec<MediaFile> = Vec::new();
+        for path in paths {
+            let refused = || {
+                let name = crate::transcription::file_name(path).unwrap_or_else(|| path.clone());
+                AppError::Invalid(t!("workshop.badMedia", name = name))
+            };
+            if !(self.shared.deps.media_granted)(path) {
+                return Err(refused());
+            }
+            let file = links::media_file(path).ok_or_else(refused)?;
+            let present = {
+                let path = PathBuf::from(path);
+                tauri::async_runtime::spawn_blocking(move || path.is_file())
+                    .await
+                    .unwrap_or(false)
+            };
+            if !present {
+                return Err(refused());
+            }
+            if files.iter().all(|known| known.path != file.path) {
+                files.push(file);
+            }
+        }
+        Ok(files)
     }
 
     /// Projets, du plus récent au plus ancien.
@@ -995,18 +1086,22 @@ impl Workshop {
                     row,
                     positions,
                     db::attachments(c, id)?,
+                    db::links(c, id)?,
+                    db::media(c, id)?,
                     db::pending_question(c, id)?,
                     db::last_seq(c, id)?,
                     db::load_state(c, id, &StateKey::Report.name())?,
                 )))
             })
             .await?;
-        let (row, positions, attachments, question, last_seq, report) =
+        let (row, positions, attachments, links, media, question, last_seq, report) =
             read.ok_or_else(not_found)?;
         Ok(ProjectDetail {
             project: summary(&row, positions.get(&id).copied())?,
             task: row.task.clone(),
             attachments: attachments.into_iter().map(|(name, _)| name).collect(),
+            links: links_of(links),
+            media: media.into_iter().map(|(name, _)| name).collect(),
             question: question.and_then(|question| {
                 Some(PendingQuestion {
                     id: question.id,
@@ -1134,6 +1229,49 @@ impl Workshop {
             .await?
             .ok_or_else(not_found)?;
         Ok((row, value.and_then(|v| serde_json::from_str(&v).ok())))
+    }
+
+    /// Sources du projet, par numéro : les pièces jointes en texte (1…k,
+    /// dans l'ordre), puis les sources sauvées par le projet (liens et
+    /// médias collectés, pages trouvées par la recherche). Une source qui a
+    /// échoué n'y est pas (événement `SourceFailed` du journal). `NotFound`
+    /// si le projet n'existe pas.
+    pub async fn sources(&self, id: i64) -> AppResult<Vec<SourceInfo>> {
+        let prefix = StateKey::Source(0).name();
+        let prefix = prefix.trim_end_matches('0').to_owned();
+        let (attachments, saved) = self
+            .shared
+            .store
+            .call(move |c| {
+                if db::get(c, id)?.is_none() {
+                    return Ok(None);
+                }
+                Ok(Some((
+                    db::attachments(c, id)?,
+                    db::states_like(c, id, &prefix)?,
+                )))
+            })
+            .await?
+            .ok_or_else(not_found)?;
+        let mut sources: Vec<SourceInfo> = attachments
+            .into_iter()
+            .enumerate()
+            .map(|(index, (name, text))| SourceInfo {
+                n: index as u32 + 1,
+                kind: SourceKind::File,
+                name,
+                url: None,
+                chars: u32::try_from(text.chars().count()).unwrap_or(u32::MAX),
+            })
+            .collect();
+        sources.extend(
+            saved
+                .into_iter()
+                .filter_map(|(_, json)| serde_json::from_str::<Source>(&json).ok())
+                .map(|source| source.info()),
+        );
+        sources.sort_by_key(|source| source.n);
+        Ok(sources)
     }
 
     /// Spécification retenue (`None` avant qu'elle soit écrite).

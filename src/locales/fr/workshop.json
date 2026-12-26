@@ -62,7 +62,7 @@
       "one": "{count} document au plus",
       "other": "{count} documents au plus"
     },
-    "drop": "Déposez vos documents pour les joindre",
+    "drop": "Déposez vos documents, fichiers audio ou vidéo pour les joindre",
     "model": "Modèle",
     "modelAuto": "Auto",
     "modelChecking": "Vérification du modèle…",
@@ -84,7 +84,35 @@
     "folderPlaceholder": "Automatique : d'après son sujet",
     "folderIn": "Créé dans {dir}",
     "create": "Lancer le projet",
-    "creating": "Lancement…"
+    "creating": "Lancement…",
+    "attachMedia": "Ajouter un audio ou une vidéo",
+    "mediaHint": "Les fichiers audio et vidéo sont transcrits sur cet ordinateur, puis lus comme des sources.",
+    "mediaList": "Fichiers audio et vidéo",
+    "mediaPickError": "Impossible de choisir le fichier : {message}",
+    "notMedia": "{name} n'est pas un fichier audio ou vidéo que l'Atelier sait transcrire.",
+    "tooManyMedia": {
+      "one": "{count} fichier audio ou vidéo au plus",
+      "other": "{count} fichiers audio ou vidéo au plus"
+    },
+    "link": "Ajouter un lien",
+    "linkPlaceholder": "https://… (une page web ou une vidéo)",
+    "linkAdd": "Ajouter",
+    "linkHint": "Une page web est lue ; une vidéo est transcrite. Changez le type si l'Atelier s'est trompé.",
+    "linksList": "Liens",
+    "linkKind": "Type de {url}",
+    "linkKinds": {
+      "page": "Page web",
+      "media": "Vidéo ou audio"
+    },
+    "removeLink": "Retirer {url}",
+    "linkDuplicate": "Ce lien est déjà dans la liste.",
+    "tooManyLinks": {
+      "one": "{count} lien au plus",
+      "other": "{count} liens au plus"
+    },
+    "researchWebOff": "{strategy} (la recherche web est désactivée)",
+    "researchWebOffHint": "La recherche documentée a besoin du web : activez « Recherche web » dans les réglages de l'Atelier pour vous en servir.",
+    "documentsNeedSource": "L'analyse de documents a besoin d'au moins une source : joignez un document, un fichier audio ou vidéo, ou ajoutez un lien."
   },
   "states": {
     "queued": "En file",
@@ -151,7 +179,53 @@
     "deleteKeep": "Garder les fichiers",
     "deleteFiles": "Supprimer aussi les fichiers",
     "task": "Tâche",
-    "attachments": "Joints : {names}"
+    "attachments": "Joints : {names}",
+    "links": "Liens : {names}",
+    "media": "Audio et vidéo : {names}"
+  },
+  "sources": {
+    "title": "Sources",
+    "number": "Source {number}",
+    "kinds": {
+      "file": "Document",
+      "page": "Page web",
+      "media": "Audio ou vidéo"
+    },
+    "chars": {
+      "one": "{count} caractère",
+      "other": "{count} caractères"
+    },
+    "pending": "Pas encore lue",
+    "notRead": "Non lue",
+    "failed": "Inutilisable",
+    "getDictationModel": "Installer un modèle de dictée",
+    "failures": {
+      "timeout": "Le site a mis trop de temps à répondre.",
+      "blocked": "Le site a refusé d'être lu.",
+      "notFound": "La page n'existe pas (ou plus).",
+      "tooLarge": "La page est trop grosse pour être lue.",
+      "empty": "Aucun texte n'a pu y être lu.",
+      "io": "Le site n'a pas pu être joint.",
+      "webOff": "La recherche web est désactivée dans les réglages de l'Atelier.",
+      "search": "La recherche web a échoué.",
+      "generic": "Elle n'a pas pu être lue.",
+      "transcription": {
+        "noModel": "Aucun modèle de dictée n'est installé : rien ne peut être transcrit.",
+        "modelNotInstalled": "Le modèle de dictée choisi pour les transcriptions n'est plus installé.",
+        "unsupported": "Cet ordinateur ne peut pas faire la transcription.",
+        "cannotOpen": "Le fichier n'a pas pu être ouvert.",
+        "unsupportedFormat": "Ce format de fichier ne peut pas être transcrit.",
+        "unsupportedCodec": "Le son de ce fichier est dans un format illisible.",
+        "noAudioTrack": "Ce fichier n'a pas de son à transcrire.",
+        "damaged": "Le fichier est abîmé.",
+        "tooLong": "L'enregistrement est trop long pour être transcrit.",
+        "tooLarge": "Le fichier est trop gros pour être transcrit.",
+        "fetch": "La vidéo n'a pas pu être téléchargée.",
+        "noSpeech": "Aucune parole n'y a été entendue.",
+        "cancelled": "Sa transcription a été arrêtée.",
+        "generic": "La transcription a échoué."
+      }
+    }
   },
   "plan": {
     "title": "Plan",
@@ -209,7 +283,13 @@
     "assembling": "Assemblage des parties…",
     "checkingWhole": "Vérification du document entier…",
     "proofreading": "Relecture de la langue (passage {number})…",
-    "delivering": "Écriture des fichiers dans le dossier du projet…"
+    "delivering": "Écriture des fichiers dans le dossier du projet…",
+    "transcribing": "Transcription de « {name} »…",
+    "readingPage": "Lecture de {url}…",
+    "writingQuestions": "Écriture des questions de recherche…",
+    "searching": "Recherche sur le web (recherche {n} sur {total})…",
+    "readingSource": "Lecture de la source {source} et prise de notes (passage {chunk} sur {chunks})…",
+    "completingNotes": "Complément des notes de la source {source} (passage {chunk})…"
   },
   "engines": {
     "image": "au moteur d'images",
@@ -274,7 +354,9 @@
     "model": "Modèle : {model}.",
     "modelWarnings": "Modèle : {model}. {warnings}",
     "finishedDone": "Projet fini.",
-    "finishedFailed": "Projet échoué."
+    "finishedFailed": "Projet échoué.",
+    "sourceReady": "Source {number} prête : {name}.",
+    "sourceFailed": "Source inutilisable : {name}. {reason}"
   },
   "needYou": {
     "banner": "J'ai besoin de vous",
@@ -319,7 +401,9 @@
         "generic": "Utiliser un outil"
       },
       "allow": "Permettre",
-      "deny": "Ne pas permettre"
+      "deny": "Ne pas permettre",
+      "searchHint": "Le projet veut lancer ces recherches, puis lire les pages qu'il trouve. Si vous ne les permettez pas, il s'arrête : une recherche documentée ne se fait pas sans le web.",
+      "queries": "Recherches à lancer"
     }
   },
   "report": {
@@ -357,7 +441,28 @@
     "warnings": "En cours de route",
     "proofread": "Relecture de la langue : {blocks} passages relus, {changed} corrigés, {rejected} corrections écartées.",
     "parts": "Parties",
-    "fixed": "corrigée"
+    "fixed": "corrigée",
+    "sources": "Sources",
+    "cited": "citée",
+    "notCited": "non citée",
+    "sourceWhole": "donnée entière au modèle",
+    "sourcePassages": {
+      "one": "lue par notes, en {count} passage",
+      "other": "lue par notes, en {count} passages"
+    },
+    "sourceNotes": {
+      "one": "{count} note",
+      "other": "{count} notes"
+    },
+    "sourceQuotesDropped": {
+      "one": "{count} citation retirée des notes (introuvable dans son passage)",
+      "other": "{count} citations retirées des notes (introuvables dans leur passage)"
+    },
+    "sourceCoverage": "{missing} de ses {total} noms et années ne figurent dans aucune note",
+    "quotes": "Passages entre guillemets cherchés dans les sources : {checked} ; retrouvés mot pour mot : {found}.",
+    "figures": "Nombres cherchés dans les sources : {checked} ; absents de toutes les sources : {missing}.",
+    "readByNotes": "Les sources étaient trop longues pour être données entières au modèle : il les a lues passage par passage et a travaillé d'après ses notes.",
+    "sourcesFailed": "Sources qui n'ont pu être ni lues ni transcrites (le travail s'est fait sans elles) :"
   },
   "checks": {
     "criterion": "Critère {id}",
@@ -376,7 +481,13 @@
       "copiedRemark": "Remarque du juge recopiée dans le texte",
       "contradiction": "Contradiction entre parties",
       "contradictions": "Contradictions entre parties",
-      "generic": "Contrôle par le programme"
+      "generic": "Contrôle par le programme",
+      "quote": "Citation introuvable mot pour mot dans les sources",
+      "citation": "Renvoi à une source qui n'existe pas",
+      "uncited": "Aucun renvoi à une source",
+      "figure": "Nombre absent des sources",
+      "quoteRemoved": "Guillemets retirés : le passage n'est pas dans les sources",
+      "citationRemoved": "Renvoi retiré : cette source n'existe pas"
     },
     "units": {
       "words": {
@@ -441,7 +552,17 @@
     "proofreadRejected": "Une correction de la langue a été écartée : elle changeait trop de choses.",
     "surgeryNotFound": "Une phrase à corriger n'a pas été retrouvée dans le texte.",
     "surgeryRejected": "Une correction de phrases allait trop loin : le texte a été gardé.",
-    "generic": "Un imprévu est arrivé ; le projet a continué."
+    "generic": "Un imprévu est arrivé ; le projet a continué.",
+    "sourceFailed": "Une source n'a pas pu être lue ni transcrite : le projet a continué sans elle.",
+    "pageSkipped": "Une page trouvée par la recherche n'a pas pu être lue : elle a été sautée.",
+    "pageCut": "Une page était trop longue : seuls ses 200 000 premiers caractères ont été lus.",
+    "searchFailed": "Une recherche web a échoué : le projet a continué avec les autres.",
+    "fewSources": "Peu de pages ont pu être lues : la recherche s'appuie sur moins de quatre.",
+    "quotesDropped": "Des citations notées à la lecture étaient introuvables dans leur passage : elles ont été retirées des notes.",
+    "notesCapped": "Un passage contenait plus de faits que les notes n'en prennent : il peut en manquer.",
+    "readingFailed": "Un passage d'une source n'a pas pu être lu en notes.",
+    "questionsFallback": "Les questions de recherche étaient illisibles : la tâche elle-même a servi de recherche.",
+    "noSources": "L'analyse de documents a été choisie sans rien de joint : la stratégie générique a été prise."
   },
   "errors": {
     "strategyNotYet": "Ce genre de projet n'est pas encore disponible.",
@@ -460,6 +581,9 @@
     "engine": "Le moteur des modèles s'est arrêté.",
     "connection": "La connexion au modèle a été perdue.",
     "account": "Le compte cloud a refusé la demande.",
-    "unknown": "Quelque chose s'est mal passé."
+    "unknown": "Quelque chose s'est mal passé.",
+    "webOff": "La recherche documentée a besoin du web, et la recherche web est désactivée dans les réglages de l'Atelier.",
+    "webDenied": "Les recherches web n'ont pas été permises : une recherche documentée ne se fait pas sans elles.",
+    "noSources": "Aucune source n'a pu être lue : le projet n'avait rien sur quoi travailler."
   }
 }

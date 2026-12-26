@@ -88,12 +88,41 @@ fn project(row: &Row) -> rusqlite::Result<ProjectRow> {
     })
 }
 
+/// Sources données à la création d'un projet, dans l'ordre.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewSources {
+    /// Pièces jointes en texte (nom, texte extrait).
+    pub attachments: Vec<(String, String)>,
+    /// Liens (adresse, nature : `page` ou `media`).
+    pub links: Vec<(String, String)>,
+    /// Fichiers audio ou vidéo (nom, chemin absolu).
+    pub media: Vec<(String, String)>,
+}
+
 /// Enregistre le projet et ses pièces jointes (nom, texte), dans l'ordre, en
 /// une transaction ; rend son identifiant.
+#[cfg(test)]
 pub fn insert(
     connection: &mut Connection,
     new: &NewProject,
     attachments: &[(String, String)],
+) -> AppResult<i64> {
+    insert_with(
+        connection,
+        new,
+        &NewSources {
+            attachments: attachments.to_vec(),
+            ..NewSources::default()
+        },
+    )
+}
+
+/// Enregistre le projet et ses sources (pièces jointes, liens, fichiers
+/// audio ou vidéo), dans l'ordre, en une transaction ; rend son identifiant.
+pub fn insert_with(
+    connection: &mut Connection,
+    new: &NewProject,
+    sources: &NewSources,
 ) -> AppResult<i64> {
     let transaction = connection.transaction()?;
     transaction.execute(
@@ -117,11 +146,25 @@ pub fn insert(
         ],
     )?;
     let id = transaction.last_insert_rowid();
-    for (position, (filename, text)) in attachments.iter().enumerate() {
+    for (position, (filename, text)) in sources.attachments.iter().enumerate() {
         transaction.execute(
             "INSERT INTO workshop_attachments (project_id, position, filename, text)
              VALUES (?1, ?2, ?3, ?4)",
             params![id, position as i64, filename, text],
+        )?;
+    }
+    for (position, (url, kind)) in sources.links.iter().enumerate() {
+        transaction.execute(
+            "INSERT INTO workshop_links (project_id, position, url, kind)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![id, position as i64, url, kind],
+        )?;
+    }
+    for (position, (name, path)) in sources.media.iter().enumerate() {
+        transaction.execute(
+            "INSERT INTO workshop_media (project_id, position, name, path)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![id, position as i64, name, path],
         )?;
     }
     transaction.commit()?;
@@ -321,6 +364,44 @@ pub fn attachments(connection: &Connection, id: i64) -> AppResult<Vec<(String, S
     )?;
     let rows = statement
         .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Liens donnés à la création (adresse, nature : `page` ou `media`), dans
+/// l'ordre.
+pub fn links(connection: &Connection, id: i64) -> AppResult<Vec<(String, String)>> {
+    let mut statement = connection
+        .prepare("SELECT url, kind FROM workshop_links WHERE project_id = ?1 ORDER BY position")?;
+    let rows = statement
+        .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Fichiers audio ou vidéo joints (nom, chemin absolu), dans l'ordre.
+pub fn media(connection: &Connection, id: i64) -> AppResult<Vec<(String, String)>> {
+    let mut statement = connection
+        .prepare("SELECT name, path FROM workshop_media WHERE project_id = ?1 ORDER BY position")?;
+    let rows = statement
+        .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// États sauvés du projet dont la clé commence par `prefix` (clé, JSON),
+/// dans l'ordre des clés.
+pub fn states_like(
+    connection: &Connection,
+    id: i64,
+    prefix: &str,
+) -> AppResult<Vec<(String, String)>> {
+    let mut statement = connection.prepare(
+        "SELECT key, value FROM workshop_state
+         WHERE project_id = ?1 AND substr(key, 1, length(?2)) = ?2 ORDER BY key",
+    )?;
+    let rows = statement
+        .query_map(params![id, prefix], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
 }
@@ -689,6 +770,67 @@ mod tests {
             .unwrap();
     }
 
+    /// Liens et fichiers audio ou vidéo : gardés dans l'ordre, par projet ;
+    /// une nature de lien inconnue est refusée par la base.
+    #[test]
+    fn links_and_media_are_saved_in_order() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .blocking(|c| {
+                let sources = NewSources {
+                    attachments: vec![("a.txt".into(), "one".into())],
+                    links: vec![
+                        ("https://example.org/b".into(), "page".into()),
+                        ("https://example.org/a".into(), "media".into()),
+                    ],
+                    media: vec![
+                        ("z.mp3".into(), "/home/u/z.mp3".into()),
+                        ("a.mp4".into(), "C:\\Users\\u\\a.mp4".into()),
+                    ],
+                };
+                let id = insert_with(c, &new("a", 1), &sources)?;
+                let other = insert(c, &new("b", 2), &[])?;
+                assert_eq!(attachments(c, id)?, sources.attachments);
+                assert_eq!(links(c, id)?, sources.links);
+                assert_eq!(media(c, id)?, sources.media);
+                assert!(links(c, other)?.is_empty());
+                assert!(media(c, other)?.is_empty());
+                let bad = NewSources {
+                    links: vec![("https://example.org".into(), "file".into())],
+                    ..NewSources::default()
+                };
+                assert!(insert_with(c, &new("c", 3), &bad).is_err());
+                // Transaction : rien du projet refusé n'est resté.
+                assert_eq!(list(c)?.len(), 2);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// États lus par préfixe de clé (sources sauvées par le projet).
+    #[test]
+    fn states_are_read_by_key_prefix() {
+        let store = store_with(&[new("a", 1), new("b", 2)]);
+        store
+            .blocking(|c| {
+                save_state(c, 1, "source:2", "{\"n\":2}", 1)?;
+                save_state(c, 1, "source:10", "{\"n\":10}", 1)?;
+                save_state(c, 1, "sourceNotes:2", "[]", 1)?;
+                save_state(c, 2, "source:1", "{}", 1)?;
+                assert_eq!(
+                    states_like(c, 1, "source:")?,
+                    vec![
+                        ("source:10".to_owned(), "{\"n\":10}".to_owned()),
+                        ("source:2".to_owned(), "{\"n\":2}".to_owned()),
+                    ]
+                );
+                // Les caractères de LIKE n'ont pas de sens particulier.
+                assert!(states_like(c, 1, "source%")?.is_empty());
+                Ok(())
+            })
+            .unwrap();
+    }
+
     #[test]
     fn a_deleted_number_is_never_given_again() {
         let store = store_with(&[new("a", 1), new("b", 2)]);
@@ -880,6 +1022,16 @@ mod tests {
                      VALUES (1, 0, 'x', 'y')",
                     [],
                 )?;
+                c.execute(
+                    "INSERT INTO workshop_links (project_id, position, url, kind)
+                     VALUES (1, 0, 'https://example.org', 'page')",
+                    [],
+                )?;
+                c.execute(
+                    "INSERT INTO workshop_media (project_id, position, name, path)
+                     VALUES (1, 0, 'a.mp3', '/a.mp3')",
+                    [],
+                )?;
                 save_state(c, 1, "plan", "{}", 3)?;
                 append_event(c, 1, 3, "{}")?;
                 add_question(c, 1, "{}", 3)?;
@@ -888,6 +1040,8 @@ mod tests {
                 assert!(!delete(c, 1)?);
                 for table in [
                     "workshop_attachments",
+                    "workshop_links",
+                    "workshop_media",
                     "workshop_state",
                     "workshop_events",
                     "workshop_questions",

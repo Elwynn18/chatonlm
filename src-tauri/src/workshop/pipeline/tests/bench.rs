@@ -5,8 +5,16 @@
 //! tâches de P3 du lot 0 (`.tools/proofs/atelier/p3-taches.mjs`, texte lu
 //! tel quel ; pièce jointe de (b) : `data/doc-b.md`).
 //!
+//! Lot 4 : `bn` = la tâche (b) en analyse de documents, le contexte
+//! annoncé au pipeline borné à 16 384 jetons pour que le document de 33 000
+//! caractères soit LU PAR NOTES (ce que le lot 0 a perdu : notes trop
+//! pauvres) ; `c` = une recherche documentée, avec la vraie recherche web et
+//! la vraie lecture de pages de l'app (réseau requis). À comparer à (b)
+//! directe : études nommées (RULER, NoLiMa, Lost in the Middle, Context
+//! Rot), années, chiffres ; `.atelier/notes/01.md` montre les notes.
+//!
 //! Actif seulement si `CHATONLM_WORKSHOP_BENCH=<dossier de sortie>` est posé ;
-//! `CHATONLM_WORKSHOP_BENCH_TASKS=a,b` (défaut) choisit les tâches,
+//! `CHATONLM_WORKSHOP_BENCH_TASKS=a,b` (défaut ; aussi `bn`, `c`) choisit les tâches,
 //! `CHATONLM_WORKSHOP_BENCH_TIMEOUT_S` borne chaque tâche (défaut 4 h : le
 //! projet est alors annulé, état sauvé), `CHATONLM_WORKSHOP_BENCH_FRESH=1`
 //! repart de zéro (sinon l'état sauvé d'un passage précédent est repris).
@@ -33,8 +41,9 @@ use crate::llm::testing::{RealBench, Role};
 use crate::workshop::pipeline::host::{Host, HostFuture};
 use crate::workshop::pipeline::model::{Model, OnDelta};
 use crate::workshop::pipeline::prompts::{DIRECT_SYSTEM, SECTION_SYSTEM};
+use crate::workshop::pipeline::tools::{Hit, Media, PageText, ToolError, Tools, Transcript};
 use crate::workshop::pipeline::types::{
-    Answer, Attachment, Autonomy, EventKind, ProjectInfo, Question, StateKey,
+    Answer, Attachment, Autonomy, EventKind, ProjectInfo, Question, StateKey, Strategy,
 };
 use crate::workshop::pipeline::{RunEnd, run};
 
@@ -336,6 +345,124 @@ struct Measured<'a> {
     worker: &'a Worker,
     host: &'a DiskHost,
     n: Mutex<usize>,
+    /// Contexte annoncé au pipeline, au plus (le vrai reste celui du
+    /// `Worker`) : force la lecture par notes d'un document qui tiendrait.
+    context_cap: Option<u32>,
+}
+
+/// Vrais outils du banc : la recherche web et la lecture de pages de l'app
+/// (mêmes protections) ; pas de transcription. Les appels sont notés dans
+/// `outils.jsonl`. La recherche a ses propres adresses : celles de l'app
+/// sont fermées dans les essais Rust, le banc dit ici qu'il part vers les
+/// vrais moteurs.
+struct BenchTools {
+    search: crate::search::WebSearch,
+    cancel: CancellationToken,
+    log: PathBuf,
+}
+
+impl BenchTools {
+    fn note(&self, line: Value) {
+        eprintln!("[banc] outil {line}");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log)
+        {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+}
+
+impl Tools for BenchTools {
+    fn search<'a>(
+        &'a self,
+        query: &'a str,
+        lang: &'a str,
+    ) -> HostFuture<'a, Result<Vec<Hit>, ToolError>> {
+        Box::pin(async move {
+            // Rythme de l'app (l'intervalle des essais Rust est de 20 ms :
+            // un vrai moteur bloquerait le banc).
+            // Moteur bloqué : attente de sa pause puis nouvel essai, comme
+            // les outils de l'app (`workshop::tools`).
+            let mut tries = 0;
+            let found = loop {
+                tries += 1;
+                tokio::time::sleep(web_search::DUCKDUCKGO_GAP).await;
+                let found = self
+                    .search
+                    .search(query, Some(8), Some(lang), &self.cancel)
+                    .await;
+                match &found {
+                    Err(error)
+                        if crate::search::code(error) == "duckduckgo blocked" && tries < 3 =>
+                    {
+                        self.note(json!({"search": query, "blocked": tries}));
+                        let pause = self.search.pause();
+                        tokio::time::sleep(pause + pause / 10).await;
+                    }
+                    _ => break found,
+                }
+            };
+            match found {
+                Ok(found) => {
+                    let hits: Vec<Hit> = found
+                        .results
+                        .into_iter()
+                        .map(|r| Hit {
+                            title: r.title,
+                            url: r.url,
+                            snippet: r.content,
+                        })
+                        .collect();
+                    self.note(json!({"search": query, "lang": lang,
+                        "urls": hits.iter().map(|h| h.url.clone()).collect::<Vec<_>>()}));
+                    Ok(hits)
+                }
+                Err(error) => {
+                    let code = crate::search::code(&error);
+                    self.note(json!({"search": query, "error": code}));
+                    Err(ToolError::new(if code == "cancelled" {
+                        code
+                    } else {
+                        format!("search.{code}")
+                    }))
+                }
+            }
+        })
+    }
+
+    fn read<'a>(&'a self, url: &'a str) -> HostFuture<'a, Result<PageText, ToolError>> {
+        Box::pin(async move {
+            match crate::chat::tools::read_page(url, &self.cancel).await {
+                Ok(page) => {
+                    self.note(json!({"read": url, "title": page.title,
+                        "chars": page.text.chars().count()}));
+                    Ok(PageText {
+                        url: url.trim().to_owned(),
+                        title: page.title,
+                        text: page.text,
+                        truncated: page.truncated,
+                    })
+                }
+                Err(error) => {
+                    self.note(json!({"read": url, "error": format!("{error:?}")}));
+                    Err(ToolError::new(match error {
+                        crate::chat::tools::ReadPageError::Cancelled => "cancelled",
+                        crate::chat::tools::ReadPageError::Timeout => "timeout",
+                        crate::chat::tools::ReadPageError::Fetch(_) => "io",
+                    }))
+                }
+            }
+        })
+    }
+
+    fn transcribe<'a>(
+        &'a self,
+        _media: Media<'a>,
+    ) -> HostFuture<'a, Result<Transcript, ToolError>> {
+        Box::pin(async { Err(ToolError::new("transcription.unavailable")) })
+    }
 }
 
 impl Measured<'_> {
@@ -451,7 +578,8 @@ impl Model for Measured<'_> {
     }
 
     fn context(&self) -> u32 {
-        Worker::context(self.worker)
+        let real = Worker::context(self.worker);
+        self.context_cap.map_or(real, |cap| real.min(cap))
     }
 
     fn model(&self) -> &str {
@@ -459,28 +587,90 @@ impl Model for Measured<'_> {
     }
 }
 
+/// Texte d'une tâche du banc.
+enum TaskText {
+    /// Tâche de `p3-taches.mjs` (lot 0), par sa clé.
+    Lot0(&'static str),
+    /// Texte propre au banc.
+    Own(&'static str),
+}
+
 /// Une tâche du banc.
 struct Task {
     key: &'static str,
     title: &'static str,
     target: u32,
+    text: TaskText,
     attachment: Option<&'static str>,
+    /// Stratégie imposée (`None` : choisie par le pipeline).
+    strategy: Option<Strategy>,
+    /// Contexte annoncé au pipeline, au plus.
+    context_cap: Option<u32>,
+    /// Recherche web permise (vrais outils).
+    web: bool,
 }
 
-const TASKS: [Task; 2] = [
+const TASKS: [Task; 4] = [
     Task {
         key: "a",
         title: "Potager en carrés",
         target: 3_500,
+        text: TaskText::Lot0("a"),
         attachment: None,
+        strategy: None,
+        context_cap: None,
+        web: false,
     },
     Task {
         key: "b",
         title: "Analyse de la revue",
         target: 1_500,
+        text: TaskText::Lot0("b"),
         attachment: Some("doc-b.md"),
+        strategy: None,
+        context_cap: None,
+        web: false,
+    },
+    // (b) du lot 0, lue PAR NOTES : analyse de documents imposée, contexte
+    // annoncé de 16 384 jetons (place des documents : 24 000 caractères,
+    // moins que les 33 000 du document).
+    Task {
+        key: "bn",
+        title: "Analyse de la revue, par notes",
+        target: 1_500,
+        text: TaskText::Lot0("b"),
+        attachment: Some("doc-b.md"),
+        strategy: Some(Strategy::Documents),
+        context_cap: Some(16_384),
+        web: false,
+    },
+    // (c) une recherche documentée (vraie recherche web, vraies pages).
+    Task {
+        key: "c",
+        title: "Contexte long des modèles de langage",
+        target: 1_200,
+        text: TaskText::Own(
+            "Fais le point, sources à l'appui, sur ce que la recherche publiée dit de la \
+             dégradation des réponses des grands modèles de langage quand leur contexte \
+             s'allonge (« lost in the middle », « context rot ») : bancs d'essai, résultats \
+             chiffrés, limites de ces mesures, conséquences pratiques pour un développeur. \
+             Environ 1 200 mots, en français, avec les sources citées.",
+        ),
+        attachment: None,
+        strategy: Some(Strategy::Research),
+        context_cap: None,
+        web: true,
     },
 ];
+
+impl Task {
+    fn text(&self, lot0: &str) -> String {
+        match self.text {
+            TaskText::Lot0(key) => task_text(lot0, key),
+            TaskText::Own(text) => text.to_owned(),
+        }
+    }
+}
 
 /// Résumé des vérifications.
 fn checks_summary(checks: &[Value]) -> Value {
@@ -612,11 +802,7 @@ async fn real_bench() {
     let source = std::fs::read_to_string(proofs.join("p3-taches.mjs")).expect("p3-taches.mjs");
     // Textes lus avant de charger le modèle (une erreur ici ne coûte rien).
     for task in TASKS.iter().filter(|t| wanted.iter().any(|w| w == t.key)) {
-        eprintln!(
-            "[banc] tâche {} : {}",
-            task.key,
-            task_text(&source, task.key)
-        );
+        eprintln!("[banc] tâche {} : {}", task.key, task.text(&source));
     }
 
     let bench = RealBench::new(Role::Text).expect("vrai llama-server et modèle (RealBench)");
@@ -657,12 +843,15 @@ async fn real_bench() {
         let info = ProjectInfo {
             id: i64::from(task.key.as_bytes()[0]),
             title: task.title.into(),
-            task: task_text(&source, task.key),
+            task: task.text(&source),
             attachments,
-            strategy: None,
+            strategy: task.strategy,
             autonomy: Autonomy::Autonomous,
             app_language: "fr".into(),
             dir: std::fs::canonicalize(&dir).unwrap(),
+            links: Vec::new(),
+            media: Vec::new(),
+            web: task.web,
         };
         eprintln!("[banc] tâche {} : {}", task.key, info.task);
         let host = DiskHost::new(info, fresh);
@@ -670,6 +859,15 @@ async fn real_bench() {
             worker: &worker,
             host: &host,
             n: Mutex::new(0),
+            context_cap: task.context_cap,
+        };
+        let tools = BenchTools {
+            search: crate::search::WebSearch::with_endpoints(
+                crate::store::Store::open_in_memory().unwrap(),
+                web_search::Endpoints::default(),
+            ),
+            cancel: host.cancel.clone(),
+            log: dir.join("outils.jsonl"),
         };
         let started = Instant::now();
         let token = host.cancel.clone();
@@ -678,7 +876,7 @@ async fn real_bench() {
             eprintln!("[banc] délai dépassé : projet annulé (état sauvé)");
             token.cancel();
         });
-        let end = run(&host, &model).await;
+        let end = run(&host, &model, &tools).await;
         timer.abort();
         let seconds = started.elapsed().as_secs_f64();
         let measured = measures(&host, task, &worker, &end, seconds);

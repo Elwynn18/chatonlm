@@ -20,9 +20,13 @@
 //!   ] }
 //! ```
 //!
-//! - `emit` : un `EventKind` tel que sérialisé (`WorkshopEventKind`).
+//! - `emit` : un `EventKind` tel que sérialisé (`WorkshopEventKind`), y
+//!   compris ceux des sources (`sourceReady`, `sourceFailed`, activités
+//!   `transcribing`, `readingPage`, `searching`…, `gpuLent`, `gpuBack`).
 //! - `save` : état sous son nom de clé (`StateKey::name` : `plan`, `brick:2`,
-//!   `text:2:0`, `split:2`, `spec`, `report`…), dans la forme du pipeline.
+//!   `text:2:0`, `split:2`, `spec`, `report`, `source:3`, `sourceNotes:3`…),
+//!   dans la forme du pipeline. Une source sauvée (`source:3`) est rendue
+//!   par `workshop_sources`.
 //! - `ask` : `QuestionAsked`, attente de la réponse, `AnswerReceived` (comme
 //!   le pipeline) ; plan approuvé : plan (modifié ou non) sauvé et
 //!   `PlanReady` ; refusé sans note : projet arrêté (`Rejected`) ; annulé :
@@ -181,6 +185,20 @@ pub(crate) fn key_of(name: &str) -> Option<StateKey> {
         ("report", []) => StateKey::Report,
         ("delivered", []) => StateKey::Delivered,
         ("notes", []) => StateKey::Notes,
+        ("source", [n]) => StateKey::Source(*n),
+        ("collected", []) => StateKey::Collected,
+        ("questions", []) => StateKey::Questions,
+        ("search", [n]) => StateKey::Search(*n),
+        ("found", []) => StateKey::Found,
+        ("reading", [source, chunk]) => StateKey::Reading {
+            source: *source,
+            chunk: *chunk,
+        },
+        ("readingMore", [source, chunk]) => StateKey::ReadingMore {
+            source: *source,
+            chunk: *chunk,
+        },
+        ("sourceNotes", [n]) => StateKey::SourceNotes(*n),
         _ => return None,
     };
     Some(key)
@@ -403,6 +421,20 @@ mod tests {
             StateKey::Report,
             StateKey::Delivered,
             StateKey::Notes,
+            StateKey::Source(3),
+            StateKey::Collected,
+            StateKey::Questions,
+            StateKey::Search(2),
+            StateKey::Found,
+            StateKey::Reading {
+                source: 3,
+                chunk: 21,
+            },
+            StateKey::ReadingMore {
+                source: 3,
+                chunk: 2,
+            },
+            StateKey::SourceNotes(3),
         ];
         for key in keys {
             assert_eq!(key_of(&key.name()), Some(key), "{}", key.name());
@@ -504,6 +536,7 @@ mod tests {
                 notice_interval: Duration::from_millis(5),
                 default_root: Some(dir.path().join("projets")),
                 park_after: Duration::from_secs(60),
+                media_granted: Arc::new(|_| false),
             },
         );
         Bench {
@@ -521,6 +554,8 @@ mod tests {
                     NewProjectRequest {
                         task: "Écris un guide".into(),
                         attachment_ids: vec![],
+                        links: vec![],
+                        media_paths: vec![],
                         strategy: None,
                         autonomy: Autonomy::Ask,
                         model: None,
@@ -539,6 +574,87 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             panic!("project {id} never {state:?}");
+        }
+    }
+
+    /// Déroulé d'un projet à sources (lot 4) : événements des sources,
+    /// activités de la collecte et de la recherche, prêt de la carte, source
+    /// sauvée relue par `workshop_sources` ; un script d'avant (sans ces
+    /// étapes) reste lu.
+    #[tokio::test]
+    async fn a_script_plays_the_events_of_the_sources() {
+        use crate::workshop::pipeline::types::{Activity, SourceInfo, SourceKind};
+        let source = json!({"n": 1, "kind": "media", "name": "Cours", "url":
+            "https://youtu.be/abc", "text": "Phrase 0."});
+        let bench = bench(&json!({"steps": [
+            {"emit": {"type": "phaseStarted", "phase": "collect"}},
+            {"emit": {"type": "activity", "activity": {"code": "transcribing", "name": "Cours"}}},
+            {"emit": {"type": "gpuLent", "to": "transcription"}},
+            {"emit": {"type": "gpuBack"}},
+            {"save": {"key": "source:1", "value": source}},
+            {"emit": {"type": "sourceReady", "source": {"n": 1, "kind": "media",
+                "name": "Cours", "url": "https://youtu.be/abc", "chars": 9}}},
+            {"emit": {"type": "activity", "activity":
+                {"code": "readingPage", "url": "https://example.org/a"}}},
+            {"emit": {"type": "sourceFailed", "name": "https://example.org/a",
+                "kind": "page", "code": "notFound"}},
+            {"emit": {"type": "warning", "code": "sourceFailed"}},
+            {"emit": {"type": "phaseDone", "phase": "collect"}},
+            {"emit": {"type": "activity", "activity": {"code": "searching", "n": 1, "total": 4}}},
+            {"emit": {"type": "activity", "activity":
+                {"code": "readingSource", "source": 1, "chunk": 2, "chunks": 3}}},
+            {"save": {"key": "sourceNotes:1", "value": []}},
+            {"write": {"path": "synthese.md", "text": "# Synthèse"}},
+        ]}));
+        let id = bench.create().await;
+        bench.wait(id, ProjectState::Done).await;
+        let ready = SourceInfo {
+            n: 1,
+            kind: SourceKind::Media,
+            name: "Cours".into(),
+            url: Some("https://youtu.be/abc".into()),
+            chars: 9,
+        };
+        assert_eq!(
+            bench.workshop.sources(id).await.unwrap(),
+            std::slice::from_ref(&ready)
+        );
+        let kinds: Vec<EventKind> = bench
+            .workshop
+            .events(id, 0)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.kind)
+            .collect();
+        for wanted in [
+            EventKind::Activity {
+                activity: Activity::Transcribing {
+                    name: "Cours".into(),
+                },
+            },
+            EventKind::GpuLent {
+                to: "transcription".into(),
+            },
+            EventKind::GpuBack,
+            EventKind::SourceReady { source: ready },
+            EventKind::SourceFailed {
+                name: "https://example.org/a".into(),
+                kind: SourceKind::Page,
+                code: "notFound".into(),
+            },
+            EventKind::Activity {
+                activity: Activity::Searching { n: 1, total: 4 },
+            },
+            EventKind::Activity {
+                activity: Activity::ReadingSource {
+                    source: 1,
+                    chunk: 2,
+                    chunks: 3,
+                },
+            },
+        ] {
+            assert!(kinds.contains(&wanted), "{wanted:?} missing in {kinds:?}");
         }
     }
 

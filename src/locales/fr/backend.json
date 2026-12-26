@@ -722,6 +722,11 @@
     "wrongAnswer": "Cette réponse ne correspond pas à la question",
     "folderKept": "Le projet est supprimé, mais pas son dossier",
     "folderMissing": "Le dossier du projet n'existe plus",
+    "tooManyLinks": "{max} liens au plus",
+    "badLink": "{url} : ce n'est pas une adresse web (elle doit commencer par http:// ou https://)",
+    "tooManyMedia": "{max} fichiers audio ou vidéo au plus",
+    "badMedia": "{name} : ce fichier audio ou vidéo ne peut pas servir. Ajoutez-le de nouveau",
+    "researchWebOff": "La recherche documentée a besoin du web : autorisez la recherche web des projets dans les réglages",
     "disk": {
       "project": "Projet",
       "source": "source",

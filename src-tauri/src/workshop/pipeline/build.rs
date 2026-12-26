@@ -173,6 +173,21 @@ fn part_questions(spec: &Spec, brick: &BrickPlan) -> Vec<JudgeQuestion> {
     out
 }
 
+/// Sujet d'une partie, pour choisir ses notes de lecture : titre, objectif
+/// et critères qui la concernent.
+pub(super) fn part_focus(spec: &Spec, brick: &BrickPlan) -> String {
+    let mut out = format!("{} {}", brick.title, brick.goal);
+    for criterion in spec
+        .criteria
+        .iter()
+        .filter(|c| brick.criteria.contains(&c.id))
+    {
+        out.push(' ');
+        out.push_str(&criterion.text);
+    }
+    out
+}
+
 /// Critères mesurables d'une partie (portée « section », attribués à la
 /// partie) : comptés par programme sur elle.
 fn part_measures(spec: &Spec, brick: &BrickPlan) -> Vec<(String, Measure)> {
@@ -408,8 +423,12 @@ impl Run<'_> {
         }
     }
 
-    /// Vérifications d'une version : programme, juge de forme, juge
-    /// d'exactitude (avec les éléments hors registre à examiner d'abord).
+    /// Vérifications d'une version : programme (dont citations, nombres et
+    /// renvois contre les sources ; `must_cite` : le texte doit porter au
+    /// moins un renvoi en recherche documentée), juge de forme, juge
+    /// d'exactitude (avec les éléments hors registre et les nombres absents
+    /// des sources à examiner d'abord ; ses sources : celles du sujet
+    /// `focus`).
     #[expect(clippy::too_many_arguments, reason = "une vérification, ses entrées")]
     pub(super) async fn verify(
         &self,
@@ -421,8 +440,14 @@ impl Run<'_> {
         text: &str,
         expect: &Expect<'_>,
         questions: &[JudgeQuestion],
+        focus: &str,
+        must_cite: bool,
     ) -> Result<Vec<Check>, Stop> {
         let (mut found, strays) = checks::program_checks(text, expect);
+        let sourced = self.source_checks(text, must_cite);
+        let mut flagged = checks::flagged(&strays);
+        flagged.extend(checks::flagged_figures(&sourced));
+        found.extend(sourced);
         let asked: Vec<String> = questions.iter().map(|q| q.text.clone()).collect();
         let form = soft(
             self.json(
@@ -436,17 +461,22 @@ impl Run<'_> {
             self.warn("judgeUnavailable").await;
         }
         found.extend(checks::form_checks(questions, form.as_ref()));
+        let docs = if self
+            .host
+            .load(StateKey::FactJudge { id, version })
+            .await
+            .is_some()
+        {
+            // Verdict déjà sauvé (reprise) : rien à montrer.
+            String::new()
+        } else {
+            self.docs_for_judge(id, focus, text).await?
+        };
         let fact = soft(
             self.json(
                 StateKey::FactJudge { id, version },
                 activity,
-                prompts::fact_judge_call(
-                    spec,
-                    text,
-                    &checks::flagged(&strays),
-                    &self.project().attachments,
-                    self.attachment_room(),
-                ),
+                prompts::fact_judge_call(spec, text, &flagged, &docs, self.cites()),
             )
             .await,
         )?;
@@ -559,8 +589,21 @@ impl Run<'_> {
         if level > 0 {
             self.warn("registryCondensed").await;
         }
-        let room = self.attachment_room();
+        // Sources de la partie : documents entiers, ou notes de lecture les
+        // plus proches de son titre, de son objectif et de ses critères.
+        let subject = part_focus(spec, brick);
+        let docs = self.docs_for_part(&subject, false).await?;
+        let mut tight: Option<String> = None;
+        let rule = if brick.kind == BrickKind::Text {
+            prompts::source_rule(self.strategy)
+        } else {
+            ""
+        };
         loop {
+            if level > MAX_LEVEL && tight.is_none() {
+                // Dernier niveau : documents retirés, notes réduites de moitié.
+                tight = Some(self.docs_for_part(&subject, true).await?);
+            }
             let text = Brief {
                 spec,
                 doc_title,
@@ -570,8 +613,8 @@ impl Run<'_> {
                 inputs: inputs.clone(),
                 before: before.clone(),
                 after: after.clone(),
-                attachments: &self.project().attachments,
-                attachment_chars: if level > MAX_LEVEL { 0 } else { room },
+                docs: tight.as_deref().unwrap_or(&docs),
+                rule,
             }
             .render();
             let n = self.tokens(&text).await?.saturating_add(extra);
@@ -765,6 +808,10 @@ impl Run<'_> {
             measures: &measures,
         };
         let activity = Activity::CheckingBrick { id };
+        let focus = part_focus(spec, brick);
+        // Une section doit porter ses renvois (recherche documentée) ; une
+        // introduction ou une conclusion n'apportent pas de fait nouveau.
+        let must_cite = brick.kind == BrickKind::Text;
         let first = self
             .verify(
                 id,
@@ -775,6 +822,8 @@ impl Run<'_> {
                 &draft,
                 &expect,
                 &questions,
+                &focus,
+                must_cite,
             )
             .await?;
         self.emit(EventKind::BrickChecks {
@@ -810,7 +859,8 @@ impl Run<'_> {
                 self.emit(state(BrickState::Checking, 1)).await;
                 let mut second = self
                     .verify(
-                        id, 1, activity, spec, "SECTION", &fixed, &expect, &questions,
+                        id, 1, activity, spec, "SECTION", &fixed, &expect, &questions, &focus,
+                        must_cite,
                     )
                     .await?;
                 // Remarque du juge recopiée : signalée (non bloquante).
@@ -828,6 +878,16 @@ impl Run<'_> {
                 }
             }
         }
+
+        // Citation introuvable ou renvoi inconnu restés après la correction :
+        // réparés par programme (guillemets ou renvoi retirés, signalés).
+        let (text, kept) = self.repaired(
+            std::mem::take(&mut record.text),
+            std::mem::take(&mut record.checks),
+            must_cite,
+        );
+        record.text = text;
+        record.checks = kept;
 
         // Redécoupage : seulement pour un critère de fond non tenu (ou trop
         // d'affirmations fausses pour une passe chirurgicale), dans une
