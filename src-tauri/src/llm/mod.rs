@@ -158,6 +158,24 @@ impl Session {
         }
     }
 
+    /// Session locale sans prêt du moteur, vers `endpoint` (essais : adresse
+    /// où plus rien n'écoute).
+    #[cfg(test)]
+    pub fn stale(id: &str, endpoint: Endpoint) -> Session {
+        Session {
+            id: id.to_owned(),
+            endpoint,
+            context: None,
+            capabilities: ModelCapabilities::default(),
+            remote: false,
+            cpu_fallback: false,
+            defaults: None,
+            model: None,
+            provider_name: None,
+            lease: None,
+        }
+    }
+
     /// Requête avec `model` (distant : nom du fournisseur ; local : rien) et
     /// les réglages repris du modèle ([`Session::apply_defaults`]).
     pub fn request(&self, messages: Vec<Message>) -> ChatRequest {

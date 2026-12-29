@@ -653,6 +653,63 @@ async fn errors_after_the_start_are_reported_with_their_code() {
     bench.shutdown().await;
 }
 
+/// Défaut signalé le 29 déc. 2026 (« le moteur de texte est injoignable » au
+/// premier essai, le deuxième réussit) : un envoi resté sans connexion est
+/// refait une fois, modèle rouvert ; la réponse arrive sans erreur montrée.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreachable_engine_is_asked_once_more() {
+    let bench = bench();
+    let server = server(&bench).await;
+    let events = Events::default();
+    let job = Job {
+        server: &server,
+        model: PROOFER,
+        mode: ProofreadMode::Correct,
+        options: ProofreadOptions::default(),
+        cancel: &Cancel::default(),
+        emit: &events.emit(),
+        timeout: PART_TIMEOUT,
+    };
+    // Adresse où plus rien n'écoute.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let gone = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let endpoint = crate::inference::Endpoint::new(gone.clone(), "").unwrap();
+    let mut session = Some(Session::stale(PROOFER, endpoint));
+    let asked = job
+        .part(&mut session, 0, "I recieve teh letter.", false)
+        .await;
+    assert!(
+        matches!(&asked, Asked::Answer(answer) if !answer.is_empty()),
+        "second envoi attendu"
+    );
+    assert_ne!(session.unwrap().endpoint.base_url, gone);
+    assert!(
+        events
+            .all()
+            .iter()
+            .all(|event| !matches!(event, ProofreadEvent::Error { .. }))
+    );
+    bench.shutdown().await;
+}
+
+/// La ligne du journal porte le détail technique, absent du message montré.
+#[test]
+fn the_journal_line_carries_the_technical_detail() {
+    let error = LlmError::Inference(crate::inference::InferenceError::Connect(
+        "connection refused".into(),
+    ));
+    assert!(unreachable(&error));
+    assert!(!unreachable(&LlmError::Inference(
+        crate::inference::InferenceError::Timeout
+    )));
+    assert_eq!(
+        journal_line("a/B:Q4", &error, true),
+        "chatonlm: proofread: a/B:Q4: Connect(\"connection refused\"), retrying once"
+    );
+    assert!(!journal_line("a/B:Q4", &error, false).contains("retrying"));
+}
+
 /// Recette du 1er nov. 2026 (défaut R14) : paragraphe coupé à la main, rendu
 /// corrigé sur une ligne (réponse réelle de qwen3:8b). Mise en forme
 /// automatique coupée : le passage est corrigé avec ses retours à la ligne

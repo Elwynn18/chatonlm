@@ -41,7 +41,7 @@ use ts_rs::TS;
 use crate::chat::{ChatErrorKind, Server};
 use crate::error::AppError;
 use crate::i18n::t;
-use crate::inference::Event;
+use crate::inference::{Event, InferenceError};
 use crate::llm::{self, Access, LlmError, OpenOptions, Session};
 use crate::store::Store;
 use crate::store::settings::Settings;
@@ -371,6 +371,29 @@ enum Asked {
     Code,
     Cancelled,
     Failed(ProofreadErrorCode, String),
+    /// Moteur local injoignable à l'envoi, avant toute réponse : l'envoi
+    /// peut être refait ([`Job::part`]).
+    Unreachable(LlmError),
+}
+
+/// Pause avant de refaire un envoi resté sans connexion.
+const RETRY_PAUSE: Duration = Duration::from_millis(500);
+
+/// Moteur local injoignable (connexion refusée ou coupée avant la réponse).
+fn unreachable(error: &LlmError) -> bool {
+    matches!(error, LlmError::Inference(InferenceError::Connect(_)))
+}
+
+/// Ligne du journal pour une erreur du moteur : son détail technique, que le
+/// message montré ne porte pas.
+fn journal_line(model: &str, error: &LlmError, retrying: bool) -> String {
+    // i18n-ignore : journal.
+    let detail = match error {
+        LlmError::Inference(error) => format!("{error:?}"),
+        error => error.to_string(),
+    };
+    let end = if retrying { ", retrying once" } else { "" };
+    format!("chatonlm: proofread: {model}: {detail}{end}")
 }
 
 impl Job<'_> {
@@ -437,17 +460,7 @@ impl Job<'_> {
             let asked = if code[index] {
                 Asked::Code
             } else {
-                if session.is_none() {
-                    session = match self.open().await {
-                        Ok(opened) => Some(opened),
-                        Err(Asked::Failed(code, message)) => {
-                            return self.fail(outcome, code, message);
-                        }
-                        Err(_) => return self.stop(outcome),
-                    };
-                }
-                let opened = session.as_ref().expect("opened above");
-                self.ask(opened, index, &original, think_off).await
+                self.part(&mut session, index, &original, think_off).await
             };
             let result = match asked {
                 Asked::Code => PartResult {
@@ -463,6 +476,12 @@ impl Job<'_> {
                 },
                 Asked::Cancelled => return self.stop(outcome),
                 Asked::Failed(code, message) => return self.fail(outcome, code, message),
+                Asked::Unreachable(error) => {
+                    return match self.asked(&error) {
+                        Asked::Failed(code, message) => self.fail(outcome, code, message),
+                        _ => self.stop(outcome),
+                    };
+                }
             };
             outcome.results[index] = Some(result.clone());
             (self.emit)(ProofreadEvent::PartDone {
@@ -504,11 +523,50 @@ impl Job<'_> {
         opened.map_err(|error| self.asked(&error))
     }
 
-    /// Fin d'un passage pour une erreur du moteur.
+    /// Fin d'un passage pour une erreur du moteur, notée au journal.
     fn asked(&self, error: &LlmError) -> Asked {
         match engine_failure(self.mode, self.model, error) {
-            Some((code, message)) => Asked::Failed(code, message),
+            Some((code, message)) => {
+                crate::app_log!("{}", journal_line(self.model, error, false));
+                Asked::Failed(code, message)
+            }
             None => Asked::Cancelled,
+        }
+    }
+
+    /// Passage envoyé au modèle, ouvert s'il le faut dans `session`. Moteur
+    /// injoignable à l'envoi (modèle à peine prêt, processus relancé entre
+    /// temps) : noté au journal, modèle rouvert et envoi refait UNE fois.
+    async fn part(
+        &self,
+        session: &mut Option<Session>,
+        index: usize,
+        original: &str,
+        think_off: bool,
+    ) -> Asked {
+        let mut retried = false;
+        loop {
+            if session.is_none() {
+                *session = match self.open().await {
+                    Ok(opened) => Some(opened),
+                    Err(asked) => return asked,
+                };
+            }
+            let opened = session.as_ref().expect("opened above");
+            match self.ask(opened, index, original, think_off).await {
+                Asked::Unreachable(error) if !retried => {
+                    retried = true;
+                    crate::app_log!("{}", journal_line(self.model, &error, true));
+                    *session = None;
+                    tokio::select! {
+                        biased;
+                        () = self.cancel.cancelled() => return Asked::Cancelled,
+                        () = tokio::time::sleep(RETRY_PAUSE) => {}
+                    }
+                }
+                Asked::Unreachable(error) => return self.asked(&error),
+                asked => return asked,
+            }
         }
     }
 
@@ -533,6 +591,7 @@ impl Job<'_> {
         };
         let mut stream = match opened {
             Ok(stream) => stream,
+            Err(error) if unreachable(&error) => return Asked::Unreachable(error),
             Err(error) => return self.asked(&error),
         };
         // Au-delà, la réponse ne peut plus passer le garde-fou.
