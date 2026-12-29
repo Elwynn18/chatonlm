@@ -135,6 +135,96 @@ describe("Model page", () => {
     expect(screen.getByRole("button", { name: "Copy model ID" })).toBeTruthy();
   });
 
+  describe("a version larger than the memory", () => {
+    const MOE = "/hub/model/unsloth/Qwen3-120B-A8B-GGUF";
+    /** Mélange d'experts de 120 milliards : Q4_K_M entre la mémoire de la
+     * machine d'essai (47,6 Gio) et son double. */
+    const withMoe: Parameters<typeof renderHub>[1] = ({ hub }) => {
+      const base = hub.catalog[0];
+      hub.catalog.push({
+        ...base,
+        model: {
+          ...base.model,
+          id: "unsloth/Qwen3-120B-A8B-GGUF",
+          name: "Qwen3-120B-A8B",
+          architecture: "qwen3moe",
+          parameters: 120e9,
+          capabilities: { ...base.model.capabilities, vision: false },
+        },
+      });
+    };
+    const label = (value: string) =>
+      radios()
+        .find((radio) => radio.value === value)!
+        .closest("label")!;
+
+    it("is said read from disk, in the warning tint, with what it means", async () => {
+      renderHub(MOE, withMoe);
+      await page();
+      await screen.findAllByText("Read from disk");
+      expect(checked()).toBe("Q4_K_M");
+      const pill = label("Q4_K_M").querySelector("[data-fit]") as HTMLElement;
+      expect(pill.dataset.fit).toBe("disk");
+      expect(pill.textContent).toBe("Read from disk");
+      expect(pill.className).toContain("amber");
+      const notice = await screen.findByTestId("disk-notice");
+      expect(notice.textContent).toBe(
+        "Larger than your memory: it will be slow. An NVMe SSD is recommended.",
+      );
+      // Dossier des modèles sur NVMe (faux moteur) : pas d'avertissement.
+      expect(screen.queryByTestId("disk-not-nvme")).toBeNull();
+      // Une version trop grosse n'est pas lue sur le disque : rien n'est dit.
+      await userEvent.click(
+        screen.getByRole("button", { name: /^Show all \d+ versions$/ }),
+      );
+      expect(label("Q6_K").querySelector("[data-fit]")?.textContent).toBe(
+        "Too large",
+      );
+      await userEvent.click(radios().find((radio) => radio.value === "Q6_K")!);
+      expect(checked()).toBe("Q6_K");
+      expect(screen.queryByTestId("disk-notice")).toBeNull();
+    });
+
+    it.each(["ssd", "hdd"] as const)(
+      "warns when the models folder is on a disk that is not NVMe (%s)",
+      async (disk) => {
+        renderHub(MOE, (setup) => {
+          withMoe(setup);
+          setup.backend.engine.modelsDir.disk = disk;
+        });
+        await page();
+        const warning = await screen.findByTestId("disk-not-nvme");
+        expect(warning.textContent).toBe(
+          "Your models folder is not on an NVMe SSD: this model will be very slow.",
+        );
+        expect(screen.getByTestId("disk-notice").textContent).toContain(
+          "Larger than your memory",
+        );
+      },
+    );
+
+    it("says nothing about a disk whose kind is unknown", async () => {
+      const { simulator } = renderHub(MOE, (setup) => {
+        withMoe(setup);
+        setup.backend.engine.modelsDir.disk = "unknown";
+      });
+      await page();
+      await screen.findByTestId("disk-notice");
+      await waitFor(() =>
+        expect(simulator.callsTo("engine_models_dir")).toHaveLength(1),
+      );
+      expect(screen.queryByTestId("disk-not-nvme")).toBeNull();
+    });
+
+    it("a model that fits never reads the models folder", async () => {
+      const { simulator } = renderHub(QWEN);
+      await page();
+      await screen.findAllByText("Fits your GPU");
+      expect(screen.queryByTestId("disk-notice")).toBeNull();
+      expect(simulator.callsTo("engine_models_dir")).toHaveLength(0);
+    });
+  });
+
   it("moves between versions with the arrow keys, skipping unavailable ones", async () => {
     renderHub("/hub/model/bartowski/Llama-3.3-70B-Instruct-GGUF");
     await page();

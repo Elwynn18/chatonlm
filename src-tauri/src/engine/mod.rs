@@ -514,6 +514,10 @@ struct Instance {
     /// Tombe à zéro : relu par ceux qui attendent pour recharger autrement.
     idle: watch::Sender<usize>,
     keep_alive: KeepAlive,
+    /// Durée d'un `keep_alive` laissé au défaut : 5 minutes, ou 30 pour un
+    /// modèle plus gros que la mémoire ([`options::default_keep_alive`],
+    /// décidé avant son lancement par `make_room`).
+    default_keep: Duration,
     last_used: Instant,
     expires_at: Option<i64>,
     /// Numéro du minuteur valable (les plus anciens ne font rien).
@@ -530,8 +534,13 @@ struct Instance {
 }
 
 impl Instance {
+    /// Durée en mémoire après la dernière requête ; `None` : jamais déchargé.
+    fn keep(&self) -> Option<Duration> {
+        self.keep_alive.duration_or(self.default_keep)
+    }
+
     fn view(&self, now_ms: i64) -> RunningModel {
-        let duration = self.keep_alive.duration();
+        let duration = self.keep();
         let in_use = self.leases > 0;
         let expires_at = match (&self.phase, in_use, duration) {
             (Phase::Loading, _, _) | (_, _, None) => None,
@@ -1229,6 +1238,7 @@ impl Inner {
             waiters: 1,
             idle: watch::channel(0).0,
             keep_alive: options.keep_alive,
+            default_keep: options::DEFAULT_KEEP_ALIVE,
             last_used: Instant::now(),
             expires_at: None,
             timer: 0,
@@ -1362,7 +1372,7 @@ impl Inner {
                     instance.memory = memory;
                     instance.last_used = Instant::now();
                     let sender = instance.outcome.clone();
-                    let delay = instance.keep_alive.duration().map(|d| d.max(READY_GRACE));
+                    let delay = instance.keep().map(|d| d.max(READY_GRACE));
                     drop(state);
                     if let Some(delay) = delay {
                         self.arm(generation, delay);
@@ -1425,10 +1435,7 @@ impl Inner {
             instance.leases = instance.leases.saturating_sub(1);
             instance.idle.send_replace(instance.leases);
             instance.last_used = Instant::now();
-            instance
-                .idle()
-                .then(|| instance.keep_alive.duration())
-                .flatten()
+            instance.idle().then(|| instance.keep()).flatten()
         };
         self.after_use(generation, delay);
     }
@@ -1449,7 +1456,7 @@ impl Inner {
             if !instance.idle() {
                 return;
             }
-            instance.keep_alive.duration()
+            instance.keep()
         };
         self.after_use(generation, delay);
     }
@@ -1787,10 +1794,25 @@ impl Inner {
         // lancement juste avant celui-ci) occupe déjà la carte.
         let mut machine = self.models.machine_now().await;
         let on_card = !spec.cpu && machine.as_ref().is_some_and(|m| !m.gpus.is_empty());
-        let need =
-            estimate(model, spec.ctx)
-                .await
-                .saturating_add(if on_card { FIT_TARGET } else { 0 });
+        let weight = estimate(model, spec.ctx).await;
+        let need = weight.saturating_add(if on_card { FIT_TARGET } else { 0 });
+        // Plus gros que la mémoire où il ira (carte et RAM, ou RAM seule sur
+        // le processeur) : lu sur le disque, long à recharger, donc gardé
+        // 30 minutes par défaut au lieu de 5 (un `keep_alive` réglé prime).
+        let capacity = machine.as_ref().map(|machine| {
+            let gpus: &[_] = if on_card { &machine.gpus } else { &[] };
+            crate::hub::fit::capacity(gpus, machine.ram_total)
+        });
+        let default_keep = options::default_keep_alive(weight, capacity);
+        if let Some(instance) = self
+            .state
+            .lock()
+            .instances
+            .iter_mut()
+            .find(|instance| instance.generation == generation)
+        {
+            instance.default_keep = default_keep;
+        }
         // Pas assez de place sur la carte : d'abord ce que le reste de l'app
         // y garde sans s'en servir (moteur d'images, Whisper), puis, s'il le
         // faut encore, les modèles de texte inactifs (ci-dessous). Ce qui
@@ -1905,18 +1927,26 @@ fn died(log: &str, exited: &launch::Exited) -> EngineError {
 /// poids (projecteur compris) + cache de contexte (lu dans l'en-tête GGUF,
 /// sinon estimé d'après la taille annoncée) + marge.
 pub(crate) async fn estimate(model: &LocalModel, ctx: u32) -> u64 {
+    use crate::hub::gguf::meta;
     let path = PathBuf::from(&model.path);
-    let facts = tokio::task::spawn_blocking(move || read_facts(&path))
-        .await
-        .ok()
-        .flatten();
+    // Architecture dont un tenseur est lu sur le disque à la demande : sa
+    // taille (liste des tenseurs du fichier, relue ici : la base ne la garde
+    // pas) ne compte pas dans la mémoire.
+    let arch = model.arch.clone();
+    let (facts, on_demand) = tokio::task::spawn_blocking(move || {
+        // Tous les morceaux d'un modèle découpé sont regardés.
+        let on_demand = meta::on_demand_bytes(&path, arch.as_deref());
+        (read_facts(&path), on_demand)
+    })
+    .await
+    .unwrap_or((None, 0));
     let parameters = model
         .params_label
         .as_deref()
         .and_then(auto::parameters)
         .map(|parameters| parameters as u64);
     let kv = crate::hub::fit::kv_cache(facts.as_ref(), parameters, model.arch.as_deref(), ctx);
-    crate::hub::fit::memory(model.size_bytes, kv, ctx)
+    crate::hub::fit::memory(model.size_bytes.saturating_sub(on_demand), kv, ctx)
 }
 
 /// En-tête GGUF d'un fichier local (début du fichier, borné).

@@ -155,6 +155,9 @@ const FIT_COLORS: Record<HubFit, string> = {
   fits: "bg-green-100 text-green-800 dark:bg-green-500/10 dark:text-green-400",
   partial:
     "bg-amber-100 text-amber-800 dark:bg-amber-400/10 dark:text-amber-400",
+  // Lu sur le disque : même teinte d'avertissement que « en partie sur le
+  // CPU » (ça marche, lentement) ; le texte les distingue.
+  disk: "bg-amber-100 text-amber-800 dark:bg-amber-400/10 dark:text-amber-400",
   tooLarge: "bg-zinc-200 text-zinc-600 dark:bg-white/5 dark:text-zinc-400",
 };
 

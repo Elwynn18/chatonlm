@@ -117,6 +117,9 @@ pub struct EngineModelsDir {
     /// Dossier par défaut (`<données>/models`).
     pub is_default: bool,
     pub free_bytes: Option<u64>,
+    /// Type du disque qui porte le dossier (un modèle plus gros que la
+    /// mémoire, lu sur le disque à mesure, est très lent hors d'un SSD NVMe).
+    pub disk: crate::disk::DiskKind,
     /// Modèles installés et leurs octets.
     pub models: u32,
     pub bytes: u64,
@@ -158,6 +161,7 @@ pub async fn current(store: &Store, data_dir: &Path) -> AppResult<EngineModelsDi
             Ok(EngineModelsDir {
                 is_default: same_path(&path, &crate::local_models::default_models_dir(&data_dir)),
                 free_bytes: crate::disk::free_space_for(&path),
+                disk: crate::disk::kind(&path),
                 models: u32::try_from(models.len()).unwrap_or(u32::MAX),
                 bytes: models.iter().map(|model| model.size_bytes).sum(),
                 path: path.to_string_lossy().into_owned(),

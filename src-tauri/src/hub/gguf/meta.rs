@@ -3,7 +3,8 @@
 //! contexte d'entraînement, taille annoncée, type de fichier, capacités
 //! déduites du gabarit de conversation (outils, réflexion), jetons FIM,
 //! modèle de base ou réglé, et pour un projecteur (`mmproj`) ses encodeurs
-//! (images, audio).
+//! (images, audio) ; et, après les métadonnées, la taille des tenseurs que
+//! llama.cpp lit sur le disque à la demande ([`on_demand_tensor`]).
 //!
 //! Contrairement à [`super::parse`] (256 Kio reçus du réseau), la lecture
 //! parcourt le fichier : le gabarit (`tokenizer.chat_template`) suit en
@@ -43,6 +44,31 @@ const MAX_DEPTH: u32 = 3;
 const MAX_CONTEXTS: usize = 16;
 /// Jetons du vocabulaire comparés aux jetons FIM connus : les plus courts.
 const MAX_FIM_TOKEN: u64 = 32;
+
+/// Tenseurs lus au plus dans la liste des tenseurs (un modèle de 100
+/// couches en a quelques milliers).
+const MAX_TENSORS: u64 = 1 << 16;
+/// Longueur maximale d'un nom de tenseur (64 dans le format).
+const MAX_TENSOR_NAME: u64 = 256;
+/// Dimensions d'un tenseur au plus (4 dans le format).
+const MAX_DIMS: u32 = 8;
+/// Alignement des données sans `general.alignment`.
+const DEFAULT_ALIGNMENT: u64 = 32;
+
+/// Tenseurs que llama.cpp ne charge pas en mémoire, par architecture : il en
+/// lit les lignes sur le disque à mesure. Ils ne comptent pas dans la mémoire
+/// qu'il faut au modèle (contrat 119 § 4 : la table par couche de `qwen4exp`,
+/// 27,5 Gio dans le modèle mesuré).
+const ON_DEMAND_TENSORS: &[(&str, &str)] = &[("qwen4exp", "per_layer_token_embd.weight")];
+
+/// Nom du tenseur lu à la demande d'une architecture, s'il y en a un.
+pub fn on_demand_tensor(architecture: Option<&str>) -> Option<&'static str> {
+    let architecture = architecture?;
+    ON_DEMAND_TENSORS
+        .iter()
+        .find(|(arch, _)| *arch == architecture)
+        .map(|(_, tensor)| *tensor)
+}
 
 /// Textes des jetons FIM que llama.cpp reconnaît dans le vocabulaire quand
 /// le fichier ne donne pas leurs numéros (`llama-vocab.cpp`, b12110) :
@@ -100,6 +126,12 @@ pub struct ModelMeta {
     pub vision_encoder: Option<bool>,
     /// Projecteur : `clip.has_audio_encoder` (`None` : clé absente).
     pub audio_encoder: Option<bool>,
+    /// Octets du tenseur lu à la demande de cette architecture
+    /// ([`on_demand_tensor`]), d'après la liste des tenseurs de CE fichier ;
+    /// 0 : architecture sans tel tenseur, tenseur absent (dans un autre
+    /// morceau d'un modèle découpé : il compte alors dans la mémoire,
+    /// estimation prudente) ou liste illisible.
+    pub on_demand_bytes: u64,
 }
 
 impl ModelMeta {
@@ -132,6 +164,85 @@ pub fn read(path: &Path) -> Result<ModelMeta, MetaError> {
     read_from(file, len)
 }
 
+/// Octets du tenseur lu à la demande d'un modèle installé ([`on_demand_tensor`]),
+/// cherché dans son fichier et, pour un modèle découpé
+/// (`-00001-of-0000N.gguf`), dans chacun de ses morceaux : l'architecture
+/// n'est écrite que dans le premier, le tenseur peut être dans un autre
+/// (Qwen3.8-Flash-Next : premier morceau sans tenseur, table seule dans le
+/// dernier). 0 : architecture sans tel tenseur, tenseur introuvable ou
+/// morceau illisible (il compte alors dans la mémoire, estimation prudente).
+pub fn on_demand_bytes(path: &Path, architecture: Option<&str>) -> u64 {
+    let Some(tensor) = on_demand_tensor(architecture) else {
+        return 0;
+    };
+    parts(path)
+        .iter()
+        .map(|part| tensor_bytes(part, tensor))
+        .max()
+        .unwrap_or(0)
+}
+
+/// Fichiers d'un modèle : lui seul, ou tous les morceaux d'un modèle découpé
+/// d'après le nom de l'un d'eux (au plus [`MAX_PARTS`]).
+fn parts(path: &Path) -> Vec<std::path::PathBuf> {
+    let text = path.to_string_lossy();
+    match crate::hub::quant::shard_of(&text) {
+        Some((prefix, _, count)) if count <= MAX_PARTS => (1..=count)
+            .map(|index| {
+                std::path::PathBuf::from(format!("{prefix}-{index:05}-of-{count:05}.gguf"))
+            })
+            .collect(),
+        _ => vec![path.to_path_buf()],
+    }
+}
+
+/// Morceaux parcourus au plus pour un modèle découpé.
+const MAX_PARTS: u32 = 64;
+
+/// Octets du tenseur `tensor` d'après la liste des tenseurs de `path`, sans
+/// regarder l'architecture ; 0 s'il n'y est pas ou si le fichier ne se lit pas.
+fn tensor_bytes(path: &Path, tensor: &str) -> u64 {
+    let Ok(file) = File::open(path) else {
+        return 0;
+    };
+    let Ok(len) = file.metadata().map(|meta| meta.len()) else {
+        return 0;
+    };
+    let mut stream = Stream {
+        inner: BufReader::with_capacity(64 * 1024, file),
+        pos: 0,
+        len,
+    };
+    if stream.bytes(4).as_deref() != Some(b"GGUF") {
+        return 0;
+    }
+    if !stream
+        .u32()
+        .is_some_and(|version| (2..=3).contains(&version))
+    {
+        return 0;
+    }
+    let (Some(tensors), Some(pairs)) = (stream.u64(), stream.u64()) else {
+        return 0;
+    };
+    if pairs > MAX_PAIRS {
+        return 0;
+    }
+    let mut state = State::default();
+    for _ in 0..pairs {
+        if stream.pair(&mut state).is_none() {
+            return 0;
+        }
+    }
+    stream
+        .tensor_bytes(
+            tensors,
+            tensor,
+            state.alignment.unwrap_or(DEFAULT_ALIGNMENT),
+        )
+        .unwrap_or(0)
+}
+
 /// Lit les métadonnées d'un GGUF de `len` octets.
 pub fn read_from<R: Read + Seek>(reader: R, len: u64) -> Result<ModelMeta, MetaError> {
     let mut stream = Stream {
@@ -146,16 +257,31 @@ pub fn read_from<R: Read + Seek>(reader: R, len: u64) -> Result<ModelMeta, MetaE
     if !(2..=3).contains(&version) {
         return Err(MetaError::NotGguf);
     }
-    let (Some(_tensors), Some(pairs)) = (stream.u64(), stream.u64()) else {
+    let (Some(tensors), Some(pairs)) = (stream.u64(), stream.u64()) else {
         return Err(MetaError::NotGguf);
     };
     let mut state = State::default();
+    // Toutes les paires lues : la liste des tenseurs commence ici.
+    let mut complete = pairs <= MAX_PAIRS;
     for _ in 0..pairs.min(MAX_PAIRS) {
         if stream.pair(&mut state).is_none() {
+            complete = false;
             break;
         }
     }
-    Ok(state.finish())
+    let on_demand = match on_demand_tensor(state.meta.architecture.as_deref()) {
+        Some(tensor) if complete => stream
+            .tensor_bytes(
+                tensors,
+                tensor,
+                state.alignment.unwrap_or(DEFAULT_ALIGNMENT),
+            )
+            .unwrap_or(0),
+        _ => 0,
+    };
+    let mut meta = state.finish();
+    meta.on_demand_bytes = on_demand;
+    Ok(meta)
 }
 
 /// Ce qui a été trouvé, avant de connaître l'architecture.
@@ -170,6 +296,8 @@ struct State {
     name: Option<String>,
     basename: bool,
     finetune: bool,
+    /// `general.alignment` : alignement des données des tenseurs.
+    alignment: Option<u64>,
 }
 
 impl State {
@@ -402,6 +530,9 @@ impl<R: Read + Seek> Stream<R> {
             "general.file_type" if integer => {
                 state.meta.file_type = u32::try_from(self.integer(kind)?).ok();
             }
+            "general.alignment" if integer => {
+                state.alignment = Some(self.integer(kind)?);
+            }
             "tokenizer.ggml.tokens" if kind == ARRAY => {
                 self.skip_value(kind, 0, Some(&mut state.fim_texts))?;
             }
@@ -434,6 +565,46 @@ impl<R: Read + Seek> Stream<R> {
     }
 }
 
+impl<R: Read + Seek> Stream<R> {
+    /// Octets du tenseur `wanted` d'après la liste des `count` tenseurs, qui
+    /// suit les paires (nom, nombre de dimensions, dimensions, type, décalage
+    /// dans les données) : de son décalage au décalage suivant (remplissage
+    /// d'alignement compris, quelques octets), ou à la fin du fichier pour le
+    /// dernier. `None` : liste trop longue, tronquée ou malformée, ou tenseur
+    /// absent. Jamais plus que ce qui reste du fichier après son décalage.
+    fn tensor_bytes(&mut self, count: u64, wanted: &str, alignment: u64) -> Option<u64> {
+        if count > MAX_TENSORS || alignment == 0 {
+            return None;
+        }
+        let mut offsets = Vec::new();
+        let mut own = None;
+        for _ in 0..count {
+            let name_len = self.u64()?;
+            if name_len > MAX_TENSOR_NAME {
+                return None;
+            }
+            let name = self.bytes(name_len)?;
+            let dims = self.u32()?;
+            if dims > MAX_DIMS {
+                return None;
+            }
+            self.skip(u64::from(dims) * 8)?;
+            let _kind = self.u32()?;
+            let offset = self.u64()?;
+            if name == wanted.as_bytes() {
+                own = Some(offset);
+            }
+            offsets.push(offset);
+        }
+        let own = own?;
+        // Les données commencent au premier multiple de l'alignement.
+        let data = self.pos.checked_next_multiple_of(alignment)?;
+        let rest = self.len.checked_sub(data)?.checked_sub(own)?;
+        let next = offsets.iter().copied().filter(|offset| *offset > own).min();
+        Some(next.map_or(rest, |next| (next - own).min(rest)))
+    }
+}
+
 /// Place (début, trou, fin) d'une clé de jeton FIM, nouvelle ou ancienne.
 fn fim_slot(key: &str) -> Option<usize> {
     let name = key.strip_prefix("tokenizer.ggml.")?;
@@ -446,7 +617,7 @@ fn fim_slot(key: &str) -> Option<usize> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::Cursor;
 
     use super::super::tests::Writer;
@@ -495,6 +666,182 @@ mod tests {
         .unwrap();
         assert!(coder.fim);
         assert!(!coder.tools && !coder.thinking);
+    }
+
+    /// GGUF de l'architecture `arch` avec ces tenseurs (nom, octets), les
+    /// données alignées sur `alignment` (32 : clé absente).
+    pub(crate) fn with_tensors(arch: &str, tensors: &[(&str, u64)], alignment: u32) -> Vec<u8> {
+        let pairs = if alignment == 32 { 2 } else { 3 };
+        let mut writer = Writer::new(pairs);
+        writer
+            .string("general.architecture", arch)
+            .string_array("tokenizer.ggml.tokens", &["a", "b"]);
+        if alignment != 32 {
+            writer.u32("general.alignment", alignment);
+        }
+        let mut bytes = writer.finish();
+        bytes[8..16].copy_from_slice(&(tensors.len() as u64).to_le_bytes());
+        let align = |size: u64| size.next_multiple_of(u64::from(alignment));
+        let mut offset = 0u64;
+        for (name, size) in tensors {
+            bytes.extend((name.len() as u64).to_le_bytes());
+            bytes.extend(name.as_bytes());
+            bytes.extend(2u32.to_le_bytes());
+            bytes.extend(4u64.to_le_bytes());
+            bytes.extend((size / 4).to_le_bytes());
+            bytes.extend(0u32.to_le_bytes());
+            bytes.extend(offset.to_le_bytes());
+            offset += align(*size);
+        }
+        let data = align(bytes.len() as u64) as usize;
+        bytes.resize(data, 0);
+        let sizes: Vec<u64> = tensors.iter().map(|(_, size)| *size).collect();
+        for (index, size) in sizes.iter().enumerate() {
+            // Le dernier tenseur n'est pas suivi de remplissage.
+            let padded = if index + 1 == sizes.len() {
+                *size
+            } else {
+                align(*size)
+            };
+            bytes.resize(bytes.len() + padded as usize, 0);
+        }
+        bytes
+    }
+
+    /// Modèle découpé : l'architecture est dans le premier morceau, la table
+    /// lue à la demande dans un autre (cas de Qwen3.8-Flash-Next). Elle est
+    /// trouvée quel que soit le morceau donné ; un morceau absent ne compte pas.
+    #[test]
+    fn the_tensor_read_on_demand_is_found_in_any_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = |index: u32| dir.path().join(format!("big-{index:05}-of-00003.gguf"));
+        std::fs::write(part(1), with_tensors("qwen4exp", &[], 32)).unwrap();
+        std::fs::write(
+            part(2),
+            with_tensors("", &[("blk.0.attn_q.weight", 4096)], 32),
+        )
+        .unwrap();
+        std::fs::write(
+            part(3),
+            with_tensors("", &[("per_layer_token_embd.weight", 8192)], 32),
+        )
+        .unwrap();
+        assert_eq!(on_demand_bytes(&part(1), Some("qwen4exp")), 8192);
+        assert_eq!(on_demand_bytes(&part(3), Some("qwen4exp")), 8192);
+        // Une autre architecture garde tout en mémoire.
+        assert_eq!(on_demand_bytes(&part(1), Some("qwen3")), 0);
+        assert_eq!(on_demand_bytes(&part(1), None), 0);
+        // Morceau manquant : rien n'est retranché, sans erreur.
+        std::fs::remove_file(part(3)).unwrap();
+        assert_eq!(on_demand_bytes(&part(1), Some("qwen4exp")), 0);
+        // Fichier d'un seul tenant.
+        let whole = dir.path().join("whole.gguf");
+        std::fs::write(
+            &whole,
+            with_tensors("qwen4exp", &[("per_layer_token_embd.weight", 4096)], 32),
+        )
+        .unwrap();
+        assert_eq!(on_demand_bytes(&whole, Some("qwen4exp")), 4096);
+    }
+
+    /// Le vrai modèle d'essai, s'il est sur la machine (hors projet).
+    #[test]
+    #[ignore = "demande le modèle de 76 Go du banc"]
+    fn the_real_split_model_gives_its_table() {
+        let first = Path::new(
+            "/home/theo/chatonlm-gros-modeles/Qwen3.8-Flash-Next-UD-IQ2_XS-00001-of-00003.gguf",
+        );
+        let bytes = on_demand_bytes(first, Some("qwen4exp"));
+        println!("table lue à la demande : {bytes} octets");
+        assert!(bytes > 26 << 30 && bytes < 28 << 30, "{bytes}");
+    }
+
+    #[test]
+    fn the_tensor_read_on_demand_is_measured() {
+        let table = "per_layer_token_embd.weight";
+        assert_eq!(on_demand_tensor(Some("qwen4exp")), Some(table));
+        assert_eq!(on_demand_tensor(Some("qwen3")), None);
+        assert_eq!(on_demand_tensor(None), None);
+        let tensors = [("token_embd.weight", 640), (table, 4096), ("blk.0.w", 100)];
+        // Au milieu : jusqu'au tenseur suivant.
+        let found = meta(&with_tensors("qwen4exp", &tensors, 32)).unwrap();
+        assert_eq!(found.on_demand_bytes, 4096);
+        assert_eq!(found.architecture.as_deref(), Some("qwen4exp"));
+        // En dernier : jusqu'à la fin du fichier, données alignées sur 64.
+        let last = [("token_embd.weight", 640), (table, 4100)];
+        assert_eq!(
+            meta(&with_tensors("qwen4exp", &last, 64))
+                .unwrap()
+                .on_demand_bytes,
+            4100
+        );
+        assert_eq!(
+            meta(&with_tensors("qwen4exp", &[(table, 4100)], 32))
+                .unwrap()
+                .on_demand_bytes,
+            4100
+        );
+        // Une autre architecture garde sa table en mémoire ; tenseur absent
+        // (autre morceau d'un modèle découpé) : rien n'est retranché.
+        assert_eq!(
+            meta(&with_tensors("qwen3", &tensors, 32))
+                .unwrap()
+                .on_demand_bytes,
+            0
+        );
+        assert_eq!(
+            meta(&with_tensors("qwen4exp", &[("blk.0.w", 100)], 32))
+                .unwrap()
+                .on_demand_bytes,
+            0
+        );
+    }
+
+    #[test]
+    fn a_broken_tensor_list_measures_nothing() {
+        let table = "per_layer_token_embd.weight";
+        let tensors = [(table, 4096), ("blk.0.w", 100)];
+        let whole = with_tensors("qwen4exp", &tensors, 32);
+        assert_eq!(meta(&whole).unwrap().on_demand_bytes, 4096);
+        // Liste coupée : rien, et les métadonnées restent lues.
+        let list_end = whole.len() - 4096 - 100 - 40;
+        let cut = meta(&whole[..list_end]).unwrap();
+        assert_eq!(cut.on_demand_bytes, 0);
+        assert_eq!(cut.architecture.as_deref(), Some("qwen4exp"));
+        // Nombre de tenseurs absurde : rien n'est alloué ni parcouru.
+        let mut many = whole.clone();
+        many[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert_eq!(meta(&many).unwrap().on_demand_bytes, 0);
+        // Décalage du tenseur suivant au-delà du fichier : au plus ce qui
+        // reste du fichier.
+        let mut far = with_tensors("qwen4exp", &[(table, 64), ("blk.0.w", 64)], 32);
+        let at = far.len() - 128 - 8;
+        // Dernier champ de la liste (décalage du second tenseur), avant le
+        // remplissage : le retrouver par sa valeur (64).
+        let position = far[..at + 8]
+            .windows(8)
+            .rposition(|window| window == 64u64.to_le_bytes())
+            .unwrap();
+        far[position..position + 8].copy_from_slice(&(1u64 << 40).to_le_bytes());
+        assert_eq!(meta(&far).unwrap().on_demand_bytes, 128);
+        // Alignement nul : illisible.
+        let zero = with_tensors("qwen4exp", &tensors, 32);
+        let mut writer = Writer::new(2);
+        writer
+            .string("general.architecture", "qwen4exp")
+            .u32("general.alignment", 0);
+        let mut bytes = writer.finish();
+        bytes[8..16].copy_from_slice(&2u64.to_le_bytes());
+        // Même liste de tenseurs que `zero`, après ses paires.
+        let pairs_end = {
+            let mut plain = Writer::new(2);
+            plain
+                .string("general.architecture", "qwen4exp")
+                .string_array("tokenizer.ggml.tokens", &["a", "b"]);
+            plain.finish().len()
+        };
+        bytes.extend(&zero[pairs_end..]);
+        assert_eq!(meta(&bytes).unwrap().on_demand_bytes, 0);
     }
 
     #[test]

@@ -219,6 +219,11 @@ describe("machine", () => {
     expect(fitLabel(en, "fits", false)).toBe("Fits in memory");
     expect(fitLabel(en, "partial", true)).toBe("Runs partly on CPU");
     expect(fitLabel(en, "tooLarge", true)).toBe("Too large");
+    // Lu sur le disque : le même texte avec ou sans carte.
+    expect(fitLabel(en, "disk", true)).toBe("Read from disk");
+    expect(fitLabel(en, "disk", false)).toBe("Read from disk");
+    expect(fitLabel(fr, "disk", true)).toBe("Lu sur le disque");
+    expect(fitLabel(es, "disk", true)).toBe("Leído desde el disco");
     expect(fitLabel(fr, "fits", true)).toBe("Tient sur votre GPU");
     expect(fitLabel(es, "tooLarge", false)).toBe("Demasiado grande");
   });

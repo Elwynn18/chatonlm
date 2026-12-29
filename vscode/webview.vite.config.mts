@@ -53,10 +53,12 @@ function aliases(): Alias[] {
       find: /^@\/lib\/appHost$/,
       replacement: path.join(webview, "noAppHost.ts"),
     },
-    // Textes de l'Atelier : jamais montrés par le panneau (57 Ko pour les
-    // trois langues) ; un catalogue vide à leur place.
+    // Textes de l'Atelier, du ModelHub, de l'Étude, de la transcription et
+    // du premier démarrage : jamais montrés par le panneau (ses composants
+    // ne lisent que `vscode`, `chat`, `common` et `settings`) ; un catalogue
+    // vide à leur place (plus de 150 Ko pour les trois langues).
     {
-      find: /^@\/locales\/(en|es|fr)\/workshop\.json$/,
+      find: /^@\/locales\/(en|es|fr)\/(workshop|hub|study|transcription|onboarding)\.json$/,
       replacement: path.join(webview, "emptyCatalog.json"),
     },
     ...own,

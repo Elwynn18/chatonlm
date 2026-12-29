@@ -126,6 +126,7 @@ export function fakeEngine(simulator: Simulator): FakeEngine {
       path: DEFAULT_MODELS_DIR,
       isDefault: true,
       freeBytes: 120 * GIB,
+      disk: "nvme",
       models: 3,
       bytes: 9.5 * GIB,
     },

@@ -3,4 +3,4 @@
 /**
  * Place d'un modèle dans la machine (serveur local seulement).
  */
-export type HubFit = "fits" | "partial" | "tooLarge";
+export type HubFit = "fits" | "partial" | "disk" | "tooLarge";

@@ -140,7 +140,7 @@ fn shard(path: &str) -> Option<(&str, u32)> {
 
 /// `(chemin sans suffixe, N, M)` pour un morceau `-0000N-of-0000M.gguf`
 /// (N et M de 1 à 99 999, N ≤ M).
-fn shard_of(path: &str) -> Option<(&str, u32, u32)> {
+pub(crate) fn shard_of(path: &str) -> Option<(&str, u32, u32)> {
     let captures = SHARD_RE.captures(path)?;
     let index: u32 = captures.get(1)?.as_str().parse().ok()?;
     let count: u32 = captures.get(2)?.as_str().parse().ok()?;

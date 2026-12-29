@@ -218,6 +218,14 @@ describe("ModelPicker", () => {
           vramBytes: 90 * GB,
           fit: "tooLarge",
         },
+        // Mélange d'experts plus gros que la mémoire : lu sur le disque.
+        {
+          model: "qwen3-moe",
+          displayName: "qwen3-moe",
+          sizeBytes: null,
+          vramBytes: 70 * GB,
+          fit: "disk",
+        },
         // Mémoire inconnue : ni taille ni pastille.
         {
           model: "qwen3.5",
@@ -256,10 +264,16 @@ describe("ModelPicker", () => {
     expect(
       within(row("llama4")).getByRole("img", { name: "Too large" }),
     ).toBeTruthy();
+    // Lu sur le disque : sa pastille, de la teinte d'avertissement.
+    const disk = within(row("qwen3-moe")).getByRole("img", {
+      name: "Read from disk",
+    });
+    expect(disk.dataset.fit).toBe("disk");
+    expect(disk.className).toContain("amber");
     expect(within(row("qwen3.5")).queryByTitle(/of memory/)).toBeNull();
     expect(row("qwen3.5").querySelector("[data-fit]")).toBeNull();
     // Toujours l'icône « pas téléchargé ».
-    expect(screen.getAllByLabelText("Not downloaded")).toHaveLength(3);
+    expect(screen.getAllByLabelText("Not downloaded")).toHaveLength(4);
   });
 
   it("chooses the most recently installed model when none is selected", async () => {

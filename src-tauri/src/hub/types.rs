@@ -79,6 +79,9 @@ pub enum HubFit {
     Fits,
     /// Déborde de la VRAM sur la RAM : plus lent.
     Partial,
+    /// Plus gros que la mémoire (VRAM et RAM), jusqu'au double : mélange
+    /// d'experts lu sur le disque à mesure (lent, SSD NVMe conseillé).
+    Disk,
     /// Trop gros pour cette machine.
     TooLarge,
 }

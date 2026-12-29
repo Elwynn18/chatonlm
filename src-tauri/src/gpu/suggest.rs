@@ -215,7 +215,7 @@ pub fn suggest(machine: Option<&Machine>, installed: &[String], context: u32) ->
                 commercial_use: known.commercial_use,
                 fits: hardware
                     .as_ref()
-                    .map(|hardware| fit::level(need, hardware) == HubFit::Fits),
+                    .map(|hardware| fit::level(need, hardware, false) == HubFit::Fits),
                 estimated_bytes: need,
             }
         })

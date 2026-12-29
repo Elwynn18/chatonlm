@@ -692,6 +692,51 @@ mod tests {
         );
     }
 
+    /// « Auto » ne retient jamais un modèle plus gros que la carte, donc
+    /// jamais un modèle lu sur le disque (niveau `Disk` du ModelHub), même
+    /// un mélange d'experts, même seul installé.
+    #[tokio::test]
+    async fn a_model_read_from_disk_is_never_picked() {
+        use crate::hub::fit;
+        use crate::hub::types::HubFit;
+        let plain = ModelCapabilities::default();
+        // 70 Gio d'experts dans une machine de 24 Gio de VRAM et 32 de RAM
+        // (47,6 Gio utilisables) : au-delà de la mémoire, sous son double.
+        let moe = model(
+            "a/Huge-120B-A8B-GGUF:Q4_K_M",
+            "120B-A8B",
+            70 * GIB,
+            None,
+            "qwen3moe",
+            plain,
+        );
+        let small = model(
+            "a/Small-8B-GGUF:Q4_K_M",
+            "8B",
+            5 * GIB,
+            None,
+            "qwen3",
+            plain,
+        );
+        let machine = Machine {
+            ram_total: 32 * GIB,
+            ..machine(&[24])
+        };
+        // Le niveau du ModelHub pour ce modèle dans cette machine : `Disk`.
+        let need = crate::engine::estimate(&moe, 16_384).await;
+        let hardware = machine.clone().with_context(16_384);
+        assert_eq!(fit::level(need, &hardware, true), HubFit::Disk);
+        let both = [moe.clone(), small];
+        assert_eq!(
+            largest_fitting(&both, &machine, 16_384)
+                .await
+                .map(|pick| pick.id)
+                .as_deref(),
+            Some("a/Small-8B-GGUF:Q4_K_M")
+        );
+        assert_eq!(largest_fitting(&[moe], &machine, 16_384).await, None);
+    }
+
     /// Même taille : la quantification la plus fine qui tient ; puis la
     /// taille ; taille annoncée inconnue : estimée d'après le fichier ;
     /// contexte borné au modèle.

@@ -97,6 +97,7 @@
     "fitsGpu": "Fits your GPU",
     "fitsMemory": "Fits in memory",
     "partial": "Runs partly on CPU",
+    "disk": "Read from disk",
     "tooLarge": "Too large"
   },
   "footprint": {
@@ -163,6 +164,8 @@
     "installed": "Installed",
     "memory": "Needs about {size} of memory.",
     "memoryContext": "Needs about {size} of memory with a {context} context.",
+    "diskHint": "Larger than your memory: it will be slow. An NVMe SSD is recommended.",
+    "diskNotNvme": "Your models folder is not on an NVMe SSD: this model will be very slow.",
     "showAll": "Show all {count} versions",
     "showFewer": "Show fewer versions",
     "download": "Download · {size}",

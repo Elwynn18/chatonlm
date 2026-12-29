@@ -531,6 +531,94 @@ async fn models_leave_after_their_keep_alive() {
     bench.engine.shutdown().await;
 }
 
+/// Un modèle plus gros que la mémoire (carte et RAM : 24 et 64 Gio, soit
+/// 79,6 Gio utilisables) reste 30 minutes par défaut au lieu de 5 ; une
+/// durée réglée prime ; sur le processeur seul, la RAM seule compte.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_larger_than_memory_stays_thirty_minutes() {
+    let bench = bench();
+    let left = |id: &str| bench.model(id).unwrap().expires_at.unwrap() - crate::store::now_ms();
+    let huge = bench.install("simple", 90 * GIB);
+    bench
+        .engine
+        .preload(&huge, LoadOptions::default())
+        .await
+        .unwrap();
+    let default = left(&huge);
+    assert!((1_790_000..=1_800_000).contains(&default), "{default}");
+    // Réglage de l'utilisateur (une minute, puis toujours) : il prime.
+    let minute = LoadOptions {
+        keep_alive: KeepAlive::For(Duration::from_secs(60)),
+        ..LoadOptions::default()
+    };
+    bench.engine.preload(&huge, minute).await.unwrap();
+    let set = left(&huge);
+    assert!((50_000..=60_000).contains(&set), "{set}");
+    bench.engine.preload(&huge, kept()).await.unwrap();
+    assert!(bench.model(&huge).unwrap().kept);
+    // Revenu au défaut : de nouveau 30 minutes (décidé au lancement).
+    bench
+        .engine
+        .preload(&huge, LoadOptions::default())
+        .await
+        .unwrap();
+    let again = left(&huge);
+    assert!((1_790_000..=1_800_000).contains(&again), "{again}");
+    bench.engine.unload(&huge).await;
+
+    // 60 Gio : tient dans la carte et la RAM (5 minutes), pas dans la RAM
+    // seule d'un chargement sur le processeur (30 minutes).
+    let large = bench.install("other-simple", 60 * GIB);
+    bench
+        .engine
+        .preload(&large, LoadOptions::default())
+        .await
+        .unwrap();
+    let fits = left(&large);
+    assert!((290_000..=300_000).contains(&fits), "{fits}");
+    bench.engine.unload(&large).await;
+    let on_cpu = LoadOptions {
+        cpu_only: true,
+        ..LoadOptions::default()
+    };
+    bench.engine.preload(&large, on_cpu).await.unwrap();
+    let cpu = left(&large);
+    assert!((1_790_000..=1_800_000).contains(&cpu), "{cpu}");
+    bench.engine.shutdown().await;
+}
+
+/// Le tenseur que llama.cpp lit à la demande (`qwen4exp`) ne compte pas dans
+/// la mémoire estimée ; la même liste de tenseurs sous une autre
+/// architecture compte en entier.
+#[tokio::test]
+async fn the_tensor_read_on_demand_is_not_counted_in_the_estimate() {
+    use crate::hub::gguf::meta::tests::with_tensors;
+    let bench = bench();
+    let id = bench.install("simple", 76 * GIB);
+    let table = 1 << 20;
+    let tensors = [
+        ("token_embd.weight", 4096),
+        ("per_layer_token_embd.weight", table),
+        ("blk.0.attn_q.weight", 4096),
+    ];
+    let mut model = bench.models.models.lock()[&id].clone();
+    std::fs::write(&model.path, with_tensors("qwen4exp", &tensors, 32)).unwrap();
+    model.arch = Some("qwen4exp".into());
+    let kv = crate::hub::fit::kv_cache(None, Some(600_000_000), Some("qwen4exp"), 4096);
+    assert_eq!(
+        estimate(&model, 4096).await,
+        crate::hub::fit::memory(76 * GIB - table, kv, 4096)
+    );
+    // Architecture qui garde tout en mémoire : rien n'est retranché (ni le
+    // fichier parcouru).
+    model.arch = Some("qwen3".into());
+    let kv = crate::hub::fit::kv_cache(None, Some(600_000_000), Some("qwen3"), 4096);
+    assert_eq!(
+        estimate(&model, 4096).await,
+        crate::hub::fit::memory(76 * GIB, kv, 4096)
+    );
+}
+
 /// Plus de [`Config::max_loaded`] modèles : le moins récemment servi des
 /// inactifs part, jamais un modèle tenu.
 #[tokio::test(flavor = "multi_thread")]

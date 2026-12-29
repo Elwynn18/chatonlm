@@ -162,6 +162,8 @@ export function fitLabel(t: TFunction, fit: HubFit, gpu: boolean): string {
       return gpu ? t("hub.fit.fitsGpu") : t("hub.fit.fitsMemory");
     case "partial":
       return t("hub.fit.partial");
+    case "disk":
+      return t("hub.fit.disk");
     case "tooLarge":
       return t("hub.fit.tooLarge");
   }

@@ -1,9 +1,16 @@
 //! Disque : place libre d'un dossier, pour l'utilisateur (quotas compris),
 //! partagée par le changement du dossier des modèles d'Ollama et les modèles
-//! d'images. Lecture propre au système dans `disk/linux.rs` (`statvfs`) et
-//! `disk/windows.rs` (`GetDiskFreeSpaceExW`).
+//! d'images ; et type du disque d'un dossier ([`kind`] : NVMe, SSD, disque
+//! dur), pour prévenir qu'un modèle plus gros que la mémoire, lu sur le
+//! disque à mesure, sera très lent hors d'un SSD NVMe (contrat 119 § 4).
+//! Lecture propre au système dans `disk/linux.rs` (`statvfs`, `/proc` et
+//! `/sys`) et `disk/windows.rs` (`GetDiskFreeSpaceExW`,
+//! `IOCTL_STORAGE_QUERY_PROPERTY`).
 
 use std::path::Path;
+
+use serde::Serialize;
+use ts_rs::TS;
 
 #[cfg(target_os = "linux")]
 #[path = "disk/linux.rs"]
@@ -11,6 +18,61 @@ mod os;
 #[cfg(windows)]
 #[path = "disk/windows.rs"]
 mod os;
+
+/// Type du disque qui porte un dossier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum DiskKind {
+    /// SSD NVMe.
+    Nvme,
+    /// SSD d'un autre bus (SATA, USB, carte mémoire).
+    Ssd,
+    /// Disque dur à plateaux.
+    Hdd,
+    /// Illisible : disque réseau, mémoire, volume que le système ne décrit
+    /// pas.
+    Unknown,
+}
+
+impl DiskKind {
+    /// Type d'un volume fait de plusieurs disques (RAID, LVM, btrfs à
+    /// plusieurs périphériques) : le plus lent ; `Unknown` dès que l'un
+    /// d'eux est inconnu, ou sans aucun disque.
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "volumes de Linux ; essayé partout")
+    )]
+    pub fn slowest(kinds: impl IntoIterator<Item = DiskKind>) -> DiskKind {
+        let rank = |kind: DiskKind| match kind {
+            DiskKind::Nvme => 0,
+            DiskKind::Ssd => 1,
+            DiskKind::Hdd => 2,
+            DiskKind::Unknown => 3,
+        };
+        kinds
+            .into_iter()
+            .max_by_key(|kind| rank(*kind))
+            .unwrap_or(DiskKind::Unknown)
+    }
+
+    /// Type d'après ce que Windows dit d'un volume : son bus est NVMe
+    /// (`BusTypeNvme`), sinon ses lectures paient un déplacement de tête
+    /// (`IncursSeekPenalty` : disque dur) ou non (SSD). Rien de lu :
+    /// `Unknown`. Logique pure, essayée sous Linux.
+    #[cfg_attr(
+        not(windows),
+        allow(dead_code, reason = "appelé par disk/windows.rs ; essayé partout")
+    )]
+    pub fn from_windows(nvme_bus: Option<bool>, seek_penalty: Option<bool>) -> DiskKind {
+        match (nvme_bus, seek_penalty) {
+            (Some(true), _) => DiskKind::Nvme,
+            (_, Some(true)) => DiskKind::Hdd,
+            (_, Some(false)) => DiskKind::Ssd,
+            (_, None) => DiskKind::Unknown,
+        }
+    }
+}
 
 /// Place libre à l'emplacement de `path` ; `None` si elle ne se lit pas.
 pub fn free_space(path: &Path) -> Option<u64> {
@@ -25,6 +87,16 @@ pub fn free_space_for(path: &Path) -> Option<u64> {
         .and_then(free_space)
 }
 
+/// Type du disque qui porte `path` (ou son plus proche ancêtre existant,
+/// pour un dossier pas encore créé). Lecture de fichiers du système
+/// seulement (aucun programme lancé, aucun droit particulier) ; bloquante,
+/// brève.
+pub fn kind(path: &Path) -> DiskKind {
+    path.ancestors()
+        .find(|ancestor| ancestor.exists())
+        .map_or(DiskKind::Unknown, os::kind)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -37,5 +109,56 @@ mod tests {
         let missing = dir.path().join("not").join("yet");
         assert!(free_space(&missing).is_none());
         assert!(free_space_for(&missing).is_some());
+    }
+
+    #[test]
+    fn a_volume_is_as_slow_as_its_slowest_disk() {
+        use DiskKind::*;
+        assert_eq!(DiskKind::slowest([Nvme]), Nvme);
+        assert_eq!(DiskKind::slowest([Nvme, Ssd, Nvme]), Ssd);
+        assert_eq!(DiskKind::slowest([Ssd, Hdd]), Hdd);
+        assert_eq!(DiskKind::slowest([Nvme, Unknown, Hdd]), Unknown);
+        assert_eq!(DiskKind::slowest([]), Unknown);
+    }
+
+    #[test]
+    fn windows_properties_tell_the_kind() {
+        use DiskKind::*;
+        assert_eq!(DiskKind::from_windows(Some(true), Some(false)), Nvme);
+        assert_eq!(DiskKind::from_windows(Some(true), None), Nvme);
+        assert_eq!(DiskKind::from_windows(Some(false), Some(false)), Ssd);
+        assert_eq!(DiskKind::from_windows(None, Some(false)), Ssd);
+        assert_eq!(DiskKind::from_windows(Some(false), Some(true)), Hdd);
+        assert_eq!(DiskKind::from_windows(Some(false), None), Unknown);
+        assert_eq!(DiskKind::from_windows(None, None), Unknown);
+    }
+
+    /// Le type se lit aussi pour un dossier pas encore créé, sans erreur.
+    #[test]
+    fn the_kind_of_a_missing_folder_is_that_of_its_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("not").join("yet");
+        assert_eq!(kind(&missing), kind(dir.path()));
+    }
+
+    /// Relevé de cette machine (à lire avec `--ignored --nocapture`) : le
+    /// dossier personnel, le dossier du projet et le dossier temporaire.
+    #[test]
+    #[ignore = "dépend des disques de la machine"]
+    fn the_disks_of_this_machine() {
+        let project = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let temp = std::env::temp_dir();
+        for path in [
+            home.as_deref(),
+            Some(Path::new("/home")),
+            Some(project),
+            Some(temp.as_path()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            println!("{} : {:?}", path.display(), kind(path));
+        }
     }
 }

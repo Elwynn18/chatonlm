@@ -13,6 +13,28 @@ use crate::hub::fit;
 /// Durée en mémoire par défaut d'Ollama (`OLLAMA_KEEP_ALIVE` absent) : 5 min.
 pub const DEFAULT_KEEP_ALIVE: Duration = Duration::from_secs(300);
 
+/// Durée en mémoire par défaut d'un modèle plus gros que la mémoire de la
+/// machine (lu sur le disque : son chargement prend plus d'une minute, et son
+/// premier jeton des dizaines de secondes, contrat 119 § 2 et 4) : 30 min.
+/// Propre à ChatonLM.
+pub const DISK_KEEP_ALIVE: Duration = Duration::from_secs(1800);
+
+/// Durée en mémoire par défaut d'un modèle qui demande `need` octets dans une
+/// machine dont la mémoire utilisable est `capacity` (`hub::fit::capacity` :
+/// 90 % de la VRAM plus la RAM moins 6 Gio ; la RAM seule pour un chargement
+/// sur le processeur) : [`DISK_KEEP_ALIVE`] s'il n'y tient pas, sinon
+/// [`DEFAULT_KEEP_ALIVE`]. Machine inconnue (`None`) : le défaut d'Ollama.
+/// La règle ne regarde pas si le modèle est un mélange d'experts (niveau
+/// `Disk` du ModelHub) : tout modèle chargé au-delà de la mémoire est lu sur
+/// le disque et coûte aussi cher à recharger.
+pub fn default_keep_alive(need: u64, capacity: Option<u64>) -> Duration {
+    if capacity.is_some_and(|capacity| need > capacity) {
+        DISK_KEEP_ALIVE
+    } else {
+        DEFAULT_KEEP_ALIVE
+    }
+}
+
 /// Variable de ggml qui choisit les cartes Vulkan visibles. Une valeur qui
 /// n'est pas une liste de numéros (`none`) n'en laisse aucune : le moteur ne
 /// crée alors aucun périphérique Vulkan (vérifié sur b12110, rapport L3). Ni
@@ -59,8 +81,15 @@ impl KeepAlive {
 
     /// Durée avant le déchargement ; `None` : jamais.
     pub fn duration(self) -> Option<Duration> {
+        self.duration_or(DEFAULT_KEEP_ALIVE)
+    }
+
+    /// Comme [`KeepAlive::duration`], quand la durée par défaut dépend du
+    /// modèle ([`default_keep_alive`]) : seul `Default` la prend, une durée
+    /// réglée par l'utilisateur prime toujours.
+    pub fn duration_or(self, default: Duration) -> Option<Duration> {
         match self {
-            KeepAlive::Default => Some(DEFAULT_KEEP_ALIVE),
+            KeepAlive::Default => Some(default),
             KeepAlive::For(duration) => Some(duration),
             KeepAlive::Forever => None,
             KeepAlive::Unload => Some(Duration::ZERO),
@@ -295,6 +324,31 @@ mod tests {
         assert_eq!(DEFAULT_KEEP_ALIVE, Duration::from_secs(300));
         assert_eq!(KeepAlive::Forever.duration(), None);
         assert_eq!(KeepAlive::Unload.duration(), Some(Duration::ZERO));
+        // Défaut propre au modèle : seul `Default` le prend.
+        assert_eq!(
+            KeepAlive::Default.duration_or(DISK_KEEP_ALIVE),
+            Some(Duration::from_secs(1800))
+        );
+        assert_eq!(
+            KeepAlive::For(Duration::from_secs(60)).duration_or(DISK_KEEP_ALIVE),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(KeepAlive::Forever.duration_or(DISK_KEEP_ALIVE), None);
+        assert_eq!(
+            KeepAlive::Unload.duration_or(DISK_KEEP_ALIVE),
+            Some(Duration::ZERO)
+        );
+        // Plus gros que la mémoire : 30 minutes ; sinon, ou machine
+        // inconnue, 5.
+        assert_eq!(
+            default_keep_alive(48 * GIB, Some(47 * GIB)),
+            DISK_KEEP_ALIVE
+        );
+        assert_eq!(
+            default_keep_alive(47 * GIB, Some(47 * GIB)),
+            DEFAULT_KEEP_ALIVE
+        );
+        assert_eq!(default_keep_alive(480 * GIB, None), DEFAULT_KEEP_ALIVE);
         let options = LoadOptions::from_settings(0, 60);
         assert_eq!(options.ctx, None);
         assert_eq!(options.keep_alive, KeepAlive::For(Duration::from_secs(60)));

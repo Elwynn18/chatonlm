@@ -27,8 +27,8 @@ const MAX_DEPTH: u32 = 3;
 
 /// Version du contenu de [`GgufFacts`] : un en-tête gardé en cache sous une
 /// version antérieure est relu (les clés des couches récurrentes et des
-/// fenêtres glissantes n'y étaient pas).
-pub const FORMAT: u32 = 2;
+/// fenêtres glissantes n'y étaient pas ; depuis la 3, le nombre d'experts).
+pub const FORMAT: u32 = 3;
 
 /// Couches lues au plus (tableaux par couche).
 const MAX_LAYERS: u64 = 1024;
@@ -71,6 +71,9 @@ pub struct GgufFacts {
     pub ssm_state_size: Option<u64>,
     pub ssm_conv_kernel: Option<u64>,
     pub ssm_group_count: Option<u64>,
+    /// Experts d'un mélange d'experts (`<arch>.expert_count`) ; absent ou 0 :
+    /// modèle dense.
+    pub expert_count: Option<u64>,
 }
 
 /// Intervalle des couches d'attention quand le fichier ne le donne pas : la
@@ -114,6 +117,12 @@ fn ubatch(context: u64) -> u64 {
 }
 
 impl GgufFacts {
+    /// Mélange d'experts : seule une partie des poids sert à chaque jeton
+    /// (niveau « lu sur le disque » de [`super::fit::level`]).
+    pub fn mixture_of_experts(&self) -> bool {
+        self.expert_count.is_some_and(|count| count > 0)
+    }
+
     /// Cache de contexte (f16, octets) à `context` jetons, couche par couche
     /// comme llama.cpp : rien pour une couche récurrente (seulement son état,
     /// fixe), la fenêtre plus un lot pour une couche à fenêtre glissante
@@ -424,9 +433,10 @@ enum Wanted {
     SsmState,
     SsmConv,
     SsmGroups,
+    Experts,
 }
 
-const SUFFIXES: [(&str, Wanted); 17] = [
+const SUFFIXES: [(&str, Wanted); 18] = [
     ("block_count", Wanted::BlockCount),
     ("embedding_length", Wanted::Embedding),
     ("attention.head_count", Wanted::HeadCount),
@@ -444,6 +454,7 @@ const SUFFIXES: [(&str, Wanted); 17] = [
     ("ssm.state_size", Wanted::SsmState),
     ("ssm.conv_kernel", Wanted::SsmConv),
     ("ssm.group_count", Wanted::SsmGroups),
+    ("expert_count", Wanted::Experts),
 ];
 
 /// Analyse le début d'un fichier GGUF. `None` : ce n'est pas un GGUF v2/v3,
@@ -535,6 +546,7 @@ pub fn parse(bytes: &[u8]) -> Option<GgufFacts> {
             Wanted::SsmState => facts.ssm_state_size = max,
             Wanted::SsmConv => facts.ssm_conv_kernel = max,
             Wanted::SsmGroups => facts.ssm_group_count = max,
+            Wanted::Experts => facts.expert_count = max,
         }
     }
     Some(facts)
@@ -652,6 +664,33 @@ pub(crate) mod tests {
         assert_eq!(facts.context_length, Some(40960));
         // 2 × 28 × 8 × 128 × 2 octets par jeton : 3584 Mio à 32768 (34 § 9).
         assert_eq!(facts.kv_bytes(32768), Some(3584 * 1024 * 1024));
+    }
+
+    #[test]
+    fn the_expert_count_tells_a_mixture_of_experts() {
+        let header = |experts: Option<u32>| {
+            let mut writer = Writer::new(4);
+            writer
+                .string("general.architecture", "qwen3moe")
+                .u32("qwen3moe.block_count", 48)
+                // Clé d'une autre architecture : ignorée.
+                .u32("other.expert_count", 64);
+            match experts {
+                Some(count) => writer.u32("qwen3moe.expert_count", count),
+                None => writer.u32("qwen3moe.expert_used_count", 8),
+            };
+            parse(&writer.0).unwrap()
+        };
+        let moe = header(Some(128));
+        assert_eq!(moe.expert_count, Some(128));
+        assert!(moe.mixture_of_experts());
+        // Modèle dense : clé absente, ou nulle.
+        assert_eq!(header(None).expert_count, None);
+        assert!(!header(None).mixture_of_experts());
+        assert!(!header(Some(0)).mixture_of_experts());
+        // Un en-tête gardé avant la version 3 se relit sans le champ.
+        let old: GgufFacts = serde_json::from_str(r#"{"architecture":"qwen3moe"}"#).unwrap();
+        assert!(!old.mixture_of_experts());
     }
 
     #[test]

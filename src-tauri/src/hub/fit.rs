@@ -2,8 +2,12 @@
 //! contrat § 6) : poids + cache de contexte + marge, comparés à la VRAM et à
 //! la RAM.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 use super::gguf::GgufFacts;
-use super::types::{HubFit, HubHardware};
+use super::types::{HubFit, HubGpu, HubHardware};
 
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
@@ -13,6 +17,10 @@ const GIB: u64 = 1024 * MIB;
 const SYSTEM_RAM: u64 = 6 * GIB;
 /// Part de la VRAM utilisable.
 const VRAM_SHARE: f64 = 0.9;
+/// Un mélange d'experts se lit sur le disque jusqu'à ce multiple de la
+/// mémoire utilisable ([`capacity`]) : mesuré à 4 ou 5 jetons par seconde
+/// (modèle de 76 Go, NVMe, contrat 119 § 4) ; au-delà, trop lent.
+const DISK_FACTOR: u64 = 2;
 
 /// Contexte minimal d'un modèle de vision chez Ollama.
 const VISION_MIN_CONTEXT: u32 = 2048;
@@ -109,27 +117,67 @@ pub fn memory(weights: u64, kv: u64, context: u32) -> u64 {
     weights.saturating_add(kv).saturating_add(margin(context))
 }
 
+/// Mémoire utilisable par un modèle : 90 % de la VRAM totale des cartes plus
+/// la RAM moins 6 Gio ; sans carte (ou VRAM inconnue), la RAM moins 6 Gio.
+pub fn capacity(gpus: &[HubGpu], ram_total: u64) -> u64 {
+    let ram = ram_total.saturating_sub(SYSTEM_RAM);
+    usable_vram(gpus).saturating_add(ram)
+}
+
+/// 90 % de la VRAM totale des cartes (0 sans carte).
+fn usable_vram(gpus: &[HubGpu]) -> u64 {
+    let vram: u64 = gpus.iter().map(|gpu| gpu.vram_total).sum();
+    (vram as f64 * VRAM_SHARE) as u64
+}
+
 /// Place d'un besoin de mémoire dans la machine : avec GPU, `Fits` sous 90 %
-/// de la VRAM totale, `Partial` sous 90 % de la VRAM plus la RAM moins 6 Gio,
-/// sinon `TooLarge` ; sans GPU, `Fits` sous la RAM moins 6 Gio.
-pub fn level(need: u64, hardware: &HubHardware) -> HubFit {
-    let ram = hardware.ram_total.saturating_sub(SYSTEM_RAM);
-    let vram: u64 = hardware.gpus.iter().map(|gpu| gpu.vram_total).sum();
-    if hardware.gpus.is_empty() || vram == 0 {
-        return if need <= ram {
-            HubFit::Fits
-        } else {
-            HubFit::TooLarge
-        };
-    }
-    let usable = (vram as f64 * VRAM_SHARE) as u64;
-    if need <= usable {
+/// de la VRAM totale, `Partial` sous 90 % de la VRAM plus la RAM moins 6 Gio ;
+/// sans GPU, `Fits` sous la RAM moins 6 Gio. Au-delà de cette mémoire
+/// ([`capacity`]) et jusqu'à son double : `Disk` pour un mélange d'experts
+/// (`experts` : peu de poids servent à chaque jeton, llama.cpp lit le reste
+/// sur le disque à mesure), sinon `TooLarge` ; plus gros encore : `TooLarge`.
+pub fn level(need: u64, hardware: &HubHardware, experts: bool) -> HubFit {
+    let usable = usable_vram(&hardware.gpus);
+    let capacity = capacity(&hardware.gpus, hardware.ram_total);
+    if usable > 0 && need <= usable {
+        // Avec carte : entièrement dessus.
         HubFit::Fits
-    } else if need <= usable.saturating_add(ram) {
-        HubFit::Partial
+    } else if need <= capacity {
+        if usable > 0 {
+            HubFit::Partial
+        } else {
+            HubFit::Fits
+        }
+    } else if experts && need <= capacity.saturating_mul(DISK_FACTOR) {
+        HubFit::Disk
     } else {
         HubFit::TooLarge
     }
+}
+
+/// Taille annoncée d'un mélange d'experts dans un nom : « 30B-A3B » (dont
+/// 3 milliards actifs) ou « 8x7B » (huit experts), comme les lit
+/// `engine::auto::total_parameters`.
+static EXPERTS_IN_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:^|[^a-z0-9.])(?:\d+(?:\.\d+)?[bm]-a\d+(?:\.\d+)?[bm]|\d+x\d+(?:\.\d+)?[bm])(?:[^a-z0-9]|$)",
+    )
+    .expect("valid pattern")
+});
+
+/// Mélange d'experts d'après ce qu'on sait SANS l'en-tête GGUF (cartes des
+/// listes du catalogue, modèles recommandés : Hugging Face ne donne pas
+/// `<arch>.expert_count`) : architecture de llama.cpp nommée « …moe »
+/// (`qwen3moe`, `qwen35moe`, `exaone-moe`…), ou taille annoncée d'un mélange
+/// d'experts dans le nom (« Qwen3-30B-A3B », « Mixtral-8x7B »). Repli : un
+/// mélange d'experts que ni l'architecture ni le nom ne disent reste
+/// `TooLarge` dans les listes ; sa fiche, qui lit l'en-tête
+/// ([`GgufFacts::mixture_of_experts`]), le montre alors `Disk`. La fiche
+/// garde aussi cet indice : une carte `Disk` ne devient jamais `TooLarge`
+/// en l'ouvrant.
+pub fn experts_hint(architecture: Option<&str>, name: &str) -> bool {
+    architecture.is_some_and(|arch| arch.to_ascii_lowercase().ends_with("moe"))
+        || EXPERTS_IN_NAME.is_match(name)
 }
 
 #[cfg(test)]
@@ -205,17 +253,69 @@ mod tests {
     #[test]
     fn levels_with_and_without_gpu() {
         let rtx = machine(&[24], 32);
-        assert_eq!(level(20 * GIB, &rtx), HubFit::Fits);
-        assert_eq!(level(22 * GIB, &rtx), HubFit::Partial);
-        assert_eq!(level(21 * GIB + 26 * GIB, &rtx), HubFit::Partial);
-        assert_eq!(level(50 * GIB, &rtx), HubFit::TooLarge);
+        assert_eq!(level(20 * GIB, &rtx, false), HubFit::Fits);
+        assert_eq!(level(22 * GIB, &rtx, false), HubFit::Partial);
+        assert_eq!(level(21 * GIB + 26 * GIB, &rtx, false), HubFit::Partial);
+        assert_eq!(level(50 * GIB, &rtx, false), HubFit::TooLarge);
         // Deux GPU : VRAM additionnée.
-        assert_eq!(level(40 * GIB, &machine(&[24, 24], 32)), HubFit::Fits);
+        assert_eq!(
+            level(40 * GIB, &machine(&[24, 24], 32), false),
+            HubFit::Fits
+        );
         // Sans GPU : la RAM moins 6 Gio.
         let cpu = machine(&[], 16);
-        assert_eq!(level(10 * GIB, &cpu), HubFit::Fits);
-        assert_eq!(level(11 * GIB, &cpu), HubFit::TooLarge);
+        assert_eq!(level(10 * GIB, &cpu, false), HubFit::Fits);
+        assert_eq!(level(11 * GIB, &cpu, false), HubFit::TooLarge);
         // Petite machine.
-        assert_eq!(level(GIB, &machine(&[], 4)), HubFit::TooLarge);
+        assert_eq!(level(GIB, &machine(&[], 4), false), HubFit::TooLarge);
+        // Un mélange d'experts qui tient garde le même niveau.
+        assert_eq!(level(20 * GIB, &rtx, true), HubFit::Fits);
+        assert_eq!(level(22 * GIB, &rtx, true), HubFit::Partial);
+        assert_eq!(level(10 * GIB, &cpu, true), HubFit::Fits);
+    }
+
+    #[test]
+    fn beyond_memory_only_a_mixture_of_experts_is_read_from_disk() {
+        // 24 Gio de VRAM, 32 de RAM : 21,6 + 26 = 47,6 Gio utilisables.
+        let rtx = machine(&[24], 32);
+        let memory = capacity(&rtx.gpus, rtx.ram_total);
+        assert_eq!(memory, (24.0 * 0.9 * GIB as f64) as u64 + 26 * GIB);
+        assert_eq!(level(memory, &rtx, true), HubFit::Partial);
+        assert_eq!(level(memory + 1, &rtx, true), HubFit::Disk);
+        assert_eq!(level(memory + 1, &rtx, false), HubFit::TooLarge);
+        // Jusqu'au double de la mémoire, pas au-delà.
+        assert_eq!(level(2 * memory, &rtx, true), HubFit::Disk);
+        assert_eq!(level(2 * memory + 1, &rtx, true), HubFit::TooLarge);
+        // Sans carte : la même règle sur la RAM moins 6 Gio.
+        let cpu = machine(&[], 16);
+        assert_eq!(capacity(&cpu.gpus, cpu.ram_total), 10 * GIB);
+        assert_eq!(level(10 * GIB + 1, &cpu, true), HubFit::Disk);
+        assert_eq!(level(20 * GIB, &cpu, true), HubFit::Disk);
+        assert_eq!(level(20 * GIB + 1, &cpu, true), HubFit::TooLarge);
+        assert_eq!(level(20 * GIB, &cpu, false), HubFit::TooLarge);
+        // Carte dont la VRAM est inconnue (0) : comme sans carte.
+        let unknown = machine(&[0], 16);
+        assert_eq!(level(10 * GIB, &unknown, true), HubFit::Fits);
+        assert_eq!(level(15 * GIB, &unknown, true), HubFit::Disk);
+        // Machine sans mémoire libre pour un modèle : rien ne se lit.
+        assert_eq!(level(GIB, &machine(&[], 4), true), HubFit::TooLarge);
+    }
+
+    #[test]
+    fn a_mixture_of_experts_is_told_by_its_architecture_or_its_name() {
+        assert!(experts_hint(Some("qwen3moe"), "Qwen3-Whatever-GGUF"));
+        assert!(experts_hint(Some("exaone-moe"), "x"));
+        assert!(experts_hint(Some("qwen3"), "Qwen3-30B-A3B-Instruct-GGUF"));
+        assert!(experts_hint(None, "Qwen3.5-35B-A3.5B-GGUF"));
+        assert!(experts_hint(None, "Mixtral-8x7B-Instruct-v0.1-GGUF"));
+        assert!(experts_hint(None, "model_2x1.5b.gguf"));
+        assert!(experts_hint(None, "30B-A3B"));
+        // Modèles denses, ou tailles qui ressemblent sans en être.
+        assert!(!experts_hint(Some("qwen3"), "Qwen3-8B-GGUF"));
+        assert!(!experts_hint(None, "Qwen3-30B-Instruct-GGUF"));
+        assert!(!experts_hint(None, "gemma-3-27b-it-qat-GGUF"));
+        assert!(!experts_hint(Some("llama"), "Llama-3.3-70B-Abliterated"));
+        assert!(!experts_hint(None, "model-1024x768-8B"));
+        assert!(!experts_hint(None, "v2.30B-A3B"));
     }
 }

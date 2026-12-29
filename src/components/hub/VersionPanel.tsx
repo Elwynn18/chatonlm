@@ -4,10 +4,13 @@
 // et Use in chat, ou l'échec et Try again ; identifiant du modèle à copier, autres
 // sources du même modèle. Un téléchargement fini ne vaut « Installed » que
 // s'il est plus récent que la dernière lecture des modèles installés : un
-// modèle supprimé depuis redevient téléchargeable.
+// modèle supprimé depuis redevient téléchargeable. Version « lue sur le
+// disque » (plus grosse que la mémoire) : ce que cela veut dire, et un
+// avertissement si le dossier des modèles n'est pas sur un SSD NVMe.
 
 import { CheckCircleIcon, LockClosedIcon } from "@heroicons/react/24/outline";
 import { ArrowDownTrayIcon } from "@heroicons/react/20/solid";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import type { HubQuant } from "@/bindings/HubQuant";
@@ -29,6 +32,7 @@ import {
 import { useHubHardware, useHubInstalled, useUseInChat } from "@/hooks/useHub";
 import { useT } from "@/i18n";
 import { formatBytes } from "@/i18n/format";
+import { engineModelsDirKey } from "@/lib/engine";
 import {
   formatContext,
   hasGpu,
@@ -36,7 +40,7 @@ import {
   isActiveDownload,
   repoParams,
 } from "@/lib/hub";
-import { errorMessage } from "@/lib/ipc";
+import { engineModelsDir, errorMessage } from "@/lib/ipc";
 import { displayTag } from "@/lib/modelNames";
 
 /** Versions montrées avant « Show all ». */
@@ -175,6 +179,7 @@ function Versions({ repo, headingId }: { repo: HubRepo; headingId: string }) {
             : t("hub.versions.showAll", { count: quants.length })}
         </button>
       )}
+      {chosen?.model && chosen.fit === "disk" && <DiskNotice />}
       {chosen?.model && (
         <DownloadArea
           key={chosen.model}
@@ -284,6 +289,37 @@ function VersionOption({
         </span>
       </span>
     </label>
+  );
+}
+
+/**
+ * Version plus grosse que la mémoire, lue sur le disque à mesure : dit
+ * qu'elle sera lente ; et, si le dossier des modèles est sur un disque que
+ * l'on sait ne pas être un SSD NVMe (SSD SATA, disque dur), qu'elle le sera
+ * beaucoup. Type de disque inconnu (réseau, volume non décrit) ou pas encore
+ * lu : seulement le premier texte.
+ */
+function DiskNotice() {
+  const t = useT();
+  const folder = useQuery({
+    queryKey: engineModelsDirKey,
+    queryFn: engineModelsDir,
+  });
+  const disk = folder.data?.disk;
+  return (
+    <div data-testid="disk-notice" className="mt-4 text-sm">
+      <p className="text-neutral-600 dark:text-neutral-300">
+        {t("hub.versions.diskHint")}
+      </p>
+      {(disk === "ssd" || disk === "hdd") && (
+        <p
+          data-testid="disk-not-nvme"
+          className="mt-1.5 text-amber-700 dark:text-amber-400"
+        >
+          {t("hub.versions.diskNotNvme")}
+        </p>
+      )}
+    </div>
   );
 }
 

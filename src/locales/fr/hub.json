@@ -97,6 +97,7 @@
     "fitsGpu": "Tient sur votre GPU",
     "fitsMemory": "Tient en mémoire",
     "partial": "En partie sur le CPU",
+    "disk": "Lu sur le disque",
     "tooLarge": "Trop grand"
   },
   "footprint": {
@@ -163,6 +164,8 @@
     "installed": "Installée",
     "memory": "Demande environ {size} de mémoire.",
     "memoryContext": "Demande environ {size} de mémoire avec un contexte de {context}.",
+    "diskHint": "Plus gros que votre mémoire : il sera lent. Un SSD NVMe est conseillé.",
+    "diskNotNvme": "Votre dossier des modèles n'est pas sur un SSD NVMe : ce modèle sera très lent.",
     "showAll": "Afficher les {count} versions",
     "showFewer": "Afficher moins de versions",
     "download": "Télécharger · {size}",

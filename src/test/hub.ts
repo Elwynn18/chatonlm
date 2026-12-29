@@ -652,17 +652,25 @@ export function fakeHub(simulator: Simulator, host: HubHost): FakeHub {
       : { status: { fetchedAt: null, problem }, data: false };
   }
 
-  function fitFor(memory: number): HubFit | null {
+  /**
+   * Place dans la machine, comme le moteur (`hub/fit.rs`) : au-delà de la
+   * mémoire et jusqu'à son double, un mélange d'experts (`experts`) est lu
+   * sur le disque.
+   */
+  function fitFor(memory: number, experts: boolean): HubFit | null {
     const machine = hub.hardware;
     if (!machine) return null;
     const vram = machine.gpus.reduce((sum, gpu) => sum + gpu.vramTotal, 0);
     const ram = machine.ramTotal - 6 * GIB;
-    if (vram > 0) {
-      if (memory <= 0.9 * vram) return "fits";
-      if (memory <= 0.9 * vram + ram) return "partial";
-      return "tooLarge";
-    }
-    return memory <= ram ? "fits" : "tooLarge";
+    const capacity = 0.9 * vram + ram;
+    if (vram > 0 && memory <= 0.9 * vram) return "fits";
+    if (memory <= capacity) return vram > 0 ? "partial" : "fits";
+    return experts && memory <= 2 * capacity ? "disk" : "tooLarge";
+  }
+
+  /** Mélange d'experts : architecture « …moe » (comme `fit::experts_hint`). */
+  function hasExperts(repo: DemoRepo): boolean {
+    return (repo.model.architecture ?? "").toLowerCase().endsWith("moe");
   }
 
   /** Mémoire au chargement : poids, cache de contexte, marge. */
@@ -682,7 +690,7 @@ export function fakeHub(simulator: Simulator, host: HubHost): FakeHub {
     model.estimatedMemory = hub.hardware
       ? Math.round(memoryFor(size, parameters))
       : null;
-    model.fit = fitFor(memoryFor(size, parameters));
+    model.fit = fitFor(memoryFor(size, parameters), hasExperts(repo));
     return model;
   }
 
@@ -728,7 +736,7 @@ export function fakeHub(simulator: Simulator, host: HubHost): FakeHub {
       const memory = memoryFor(quant.downloadSize, parameters);
       return {
         ...quant,
-        fit: fitFor(memory),
+        fit: fitFor(memory, hasExperts(repo)),
         memory: hub.hardware ? Math.round(memory) : null,
         recommended: false,
       };

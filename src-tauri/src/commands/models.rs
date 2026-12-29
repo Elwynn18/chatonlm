@@ -112,14 +112,19 @@ pub async fn recommended_models(
     Ok(recommendations(hardware.as_ref(), context))
 }
 
-/// Pastille de chaque modèle recommandé dont la mémoire est connue.
+/// Pastille de chaque modèle recommandé dont la mémoire est connue (mélange
+/// d'experts : d'après le nom, `hub::fit::experts_hint`).
 fn with_fit(
     mut models: Vec<RecommendedModel>,
     hardware: Option<&crate::hub::types::HubHardware>,
 ) -> Vec<RecommendedModel> {
     for model in &mut models {
         model.fit = match (model.vram_bytes, hardware) {
-            (Some(need), Some(hardware)) => Some(crate::hub::fit::level(need, hardware)),
+            (Some(need), Some(hardware)) => Some(crate::hub::fit::level(
+                need,
+                hardware,
+                crate::hub::fit::experts_hint(None, &model.model),
+            )),
             _ => None,
         };
     }

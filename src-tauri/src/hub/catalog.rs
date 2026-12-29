@@ -218,7 +218,8 @@ pub fn family_of(repo: &Repo) -> Option<&'static Family> {
 }
 
 /// Mémoire nécessaire à un modèle de taille `size` dans la machine (cache
-/// estimé sans en-tête), et sa place.
+/// estimé sans en-tête), et sa place. Mélange d'experts (niveau `Disk`) :
+/// d'après l'architecture ou le nom ([`fit::experts_hint`]), faute d'en-tête.
 fn list_fit(
     repo: &Repo,
     parameters: Option<u64>,
@@ -232,7 +233,8 @@ fn list_fit(
     );
     let kv = fit::kv_cache(None, parameters, repo.architecture.as_deref(), context);
     let memory = fit::memory(size, kv, context);
-    (memory, fit::level(memory, hardware))
+    let experts = fit::experts_hint(repo.architecture.as_deref(), repo.repo_name());
+    (memory, fit::level(memory, hardware, experts))
 }
 
 /// Taille à télécharger d'une carte des listes, où Hugging Face ne donne pas
@@ -527,6 +529,18 @@ pub fn repo_view(
     };
     let context_used =
         hardware.map(|hardware| fit::model_context(hardware.context, repo.context_length, vision));
+    // Mélange d'experts : `<arch>.expert_count` de l'en-tête lu, ou ce que
+    // disent l'architecture et le nom (comme les cartes des listes, pour
+    // qu'une carte « lue sur le disque » le reste dans sa fiche).
+    //
+    // Limite connue : les tenseurs que llama.cpp lit à la demande (la table
+    // `per_layer_token_embd.weight` de `qwen4exp`, 27,5 Gio) comptent ici
+    // dans le besoin. Leur taille est dans la liste des tenseurs, qui suit
+    // le vocabulaire, hors des 256 Kio lus de l'en-tête distant
+    // ([`gguf::HEADER_BYTES`]) ; une fois le modèle installé, le moteur la
+    // retranche (`engine::estimate`, `gguf::meta::on_demand_bytes`).
+    let experts = header.is_some_and(GgufFacts::mixture_of_experts)
+        || fit::experts_hint(repo.architecture.as_deref(), repo.repo_name());
     let mut quants: Vec<HubQuant> = versions
         .iter()
         .map(|version| {
@@ -549,7 +563,7 @@ pub fn repo_view(
                 tier: quant::tier(version.quant.as_deref(), version.size, parameters),
                 fit: hardware
                     .zip(memory)
-                    .map(|(hardware, need)| fit::level(need, hardware)),
+                    .map(|(hardware, need)| fit::level(need, hardware, experts)),
                 memory,
                 recommended: false,
             }
@@ -1265,6 +1279,115 @@ mod tests {
                 assert!(listed.abs_diff(exact) * 100 < exact * 5);
             }
         }
+    }
+
+    /// Dépôt d'un seul fichier Q4_K_M de `size` octets.
+    fn single(id: &str, parameters: u64, size: u64) -> Repo {
+        let mut repo = repo(id);
+        repo.total = Some(parameters);
+        repo.files[0].size = Some(size);
+        repo
+    }
+
+    #[test]
+    fn a_mixture_of_experts_beyond_memory_is_read_from_disk() {
+        // 24 Gio de VRAM et 32 de RAM : 47,6 Gio utilisables, 95,2 au double.
+        let gpu = machine(24);
+        let size = 70u64 << 30;
+        let moe = single("Qwen/Qwen3-120B-A8B-GGUF", 120_000_000_000, size);
+        let dense = single("Qwen/Qwen3-120B-GGUF", 120_000_000_000, size);
+        // Cartes des listes : sans en-tête, le nom dit le mélange d'experts.
+        assert_eq!(model(&moe, Some(&gpu)).fit, Some(HubFit::Disk));
+        assert_eq!(model(&dense, Some(&gpu)).fit, Some(HubFit::TooLarge));
+        // Fiche : l'en-tête lu (`expert_count`) le dit aussi, quel que soit
+        // le nom ; sans experts, un modèle dense reste trop gros.
+        let experts = GgufFacts {
+            architecture: Some("qwen3".into()),
+            expert_count: Some(128),
+            ..Default::default()
+        };
+        let none = GgufFacts {
+            expert_count: Some(0),
+            ..experts.clone()
+        };
+        let fit_of = |repo: &Repo, header: Option<&GgufFacts>| {
+            let view = repo_view(repo, header, Some(&gpu), vec![]);
+            assert_eq!(view.model.fit, view.quants[0].fit);
+            // Une version lue sur le disque est conseillée faute de mieux,
+            // comme une version trop grosse.
+            assert!(view.quants[0].recommended);
+            view.quants[0].fit
+        };
+        assert_eq!(fit_of(&dense, Some(&experts)), Some(HubFit::Disk));
+        assert_eq!(fit_of(&dense, Some(&none)), Some(HubFit::TooLarge));
+        assert_eq!(fit_of(&dense, None), Some(HubFit::TooLarge));
+        assert_eq!(fit_of(&moe, None), Some(HubFit::Disk));
+        assert_eq!(fit_of(&moe, Some(&none)), Some(HubFit::Disk));
+        // Au-delà du double de la mémoire : trop gros, même en experts.
+        let huge = single("Qwen/Qwen3-200B-A8B-GGUF", 200_000_000_000, 120 << 30);
+        assert_eq!(fit_of(&huge, Some(&experts)), Some(HubFit::TooLarge));
+        assert_eq!(model(&huge, Some(&gpu)).fit, Some(HubFit::TooLarge));
+    }
+
+    /// « Pour vous » ne propose que ce qui tient : jamais un modèle lu sur le
+    /// disque, même seul de sa famille.
+    #[test]
+    fn for_you_never_shows_a_model_read_from_disk() {
+        let gpu = machine(24);
+        let moe = single("Qwen/Qwen3-120B-A8B-GGUF", 120_000_000_000, 70 << 30);
+        let small = single("Qwen/Qwen3-8B-GGUF", 8_000_000_000, 5 << 30);
+        let all = entries(&[moe, small], &[], Some(&gpu));
+        let fits: Vec<_> = all
+            .iter()
+            .map(|e| (e.model.id.as_str(), e.model.fit))
+            .collect();
+        assert!(fits.contains(&("Qwen/Qwen3-120B-A8B-GGUF", Some(HubFit::Disk))));
+        let shown = section(&all, HubSectionId::ForYou, true);
+        assert_eq!(
+            shown.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["Qwen/Qwen3-8B-GGUF"]
+        );
+        // Le filtre « Fits my machine » non plus.
+        let filters = HubFilters {
+            size: Some(HubSize::Fits),
+            ..Default::default()
+        };
+        let kept: Vec<_> = all
+            .iter()
+            .filter(|e| matches(&e.model, &filters, true))
+            .map(|e| e.model.id.as_str())
+            .collect();
+        assert_eq!(kept, ["Qwen/Qwen3-8B-GGUF"]);
+    }
+
+    /// Limite connue (contrat 119 § 4) : la table `per_layer_token_embd.weight`
+    /// de `qwen4exp` (27,5 Gio dans le modèle d'essai de 76 Go), que llama.cpp
+    /// lit à la demande, ne devrait pas compter dans le besoin de mémoire. Sa
+    /// taille est dans la liste des tenseurs, hors des 256 Kio lus de
+    /// l'en-tête distant : le ModelHub la compte encore. Valeur attendue une
+    /// fois la liste des tenseurs lue à distance : besoin = taille − 27,5 Gio
+    /// + cache + marge.
+    #[test]
+    #[ignore = "limite connue : tenseurs lus à la demande comptés par le ModelHub (taille hors de l'en-tête distant)"]
+    fn on_demand_tensors_do_not_count_in_the_hub() {
+        let gpu = machine(24);
+        let table = 27u64 * (1 << 30) + (1 << 29);
+        let size = 76_000_000_000u64;
+        let repo = Repo {
+            architecture: Some("qwen4exp".into()),
+            ..single("Qwen/Qwen4-Exp-120B-A8B-GGUF", 120_000_000_000, size)
+        };
+        let header = GgufFacts {
+            architecture: Some("qwen4exp".into()),
+            expert_count: Some(128),
+            ..Default::default()
+        };
+        let view = repo_view(&repo, Some(&header), Some(&gpu), vec![]);
+        let kv = fit::kv_cache(Some(&header), Some(120_000_000_000), Some("qwen4exp"), 4096);
+        assert_eq!(
+            view.quants[0].memory,
+            Some(fit::memory(size - table, kv, 4096))
+        );
     }
 
     #[test]
