@@ -336,11 +336,23 @@ pub fn run() {
                     ..dictation::downloads::Options::default()
                 },
             )));
+            // Voix installées par une version précédente (autres fichiers) :
+            // téléchargées de nouveau sans rien demander ; d'ici là la voix
+            // compte comme absente (la lecture propose de la télécharger).
+            let outdated = tts::models::outdated(&voice_models);
             let handle = app.handle().clone();
             let read_aloud = app.state::<tts::ReadAloud>();
             read_aloud.configure(tts::service::Backend::real(voice_models), move |state| {
                 let _ = handle.emit(tts::READ_ALOUD_EVENT, state);
             });
+            for id in outdated {
+                crate::app_log!(
+                    "chatonlm: voice {id} comes from a previous version, downloading again"
+                );
+                if let Err(error) = app.state::<tts::VoiceDownloads>().download(id) {
+                    crate::app_log!("chatonlm: cannot download the voice {id} again: {error}");
+                }
+            }
             if let Some(store) = &store
                 && let Ok(settings) = store.blocking(|connection| store::settings::get(connection))
             {

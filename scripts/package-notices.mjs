@@ -586,21 +586,22 @@ Hugging Face. Their creators and licenses:
 
 ${heading("Pocket TTS")}
 Creator:  Kyutai, https://kyutai.org
-Title:    Pocket TTS (pocket-tts 3.3.0), 6-layer models for French, English
+Title:    Pocket TTS (pocket-tts 4.0.2), 6-layer models for French, English
           and Spanish
 Source:   https://huggingface.co/kyutai/pocket-tts-without-voice-cloning
-          (model weights at the revisions French
+          (model weights at the revisions French and Spanish
+          1e08e6a23401048648a9fdcfde2f89348215c2a7, English
+          a7056f505a4a8ca72d8b5fb1440071d6f1a35739; tokenizers at French
           8843db76457a91db32077edf8dfcd1c0e3e755fd, English
-          e7205b6ee50e654a5ea19f0e9df2b0813b05e921, Spanish
-          4e1e0a3e611c51c0b4ed8174fc10f32a54644303; English tokenizer at
-          00eac05ed3d16bdc3f6b5d598874019c34a89214)
+          00eac05ed3d16bdc3f6b5d598874019c34a89214, Spanish
+          4e1e0a3e611c51c0b4ed8174fc10f32a54644303)
 License:  Creative Commons Attribution 4.0 International (CC BY 4.0),
           https://creativecommons.org/licenses/by/4.0/legalcode
 Changes:  exported to the ONNX format by ChatonLM (text conditioner, FlowLM
           step with its flow head, Mimi decoder), with the transformer
           weights of the FlowLM step quantized to 8-bit integers (per
           channel); published as the files of the GitHub release
-          tts-models-v1 of https://github.com/Elwynn18/chatonlm. The export
+          tts-models-v2 of https://github.com/Elwynn18/chatonlm. The export
           scripts are in scripts/tts/ of the ChatonLM source code. The
           tokenizers are downloaded from the source above without changes.
 The model is offered as-is and as-available, without warranties of any kind
@@ -609,7 +610,7 @@ The model is offered as-is and as-available, without warranties of any kind
 ${heading("Voices")}
 Each voice is a model state computed by Kyutai from a recording, downloaded
 without changes from the source above (revision
-4e1e0a3e611c51c0b4ed8174fc10f32a54644303). Recordings, listed at
+0fc18535ef60b43603130f82832a2b6dbbe6b04b). Recordings, listed at
 https://huggingface.co/kyutai/tts-voices:
 
   estelle (French)   recorded by Kyutai for Unmute, CC0 1.0

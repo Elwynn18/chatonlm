@@ -1,19 +1,33 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 Elwynn18 and ChatonLM contributors
 #
-# Uses pocket-tts 3.3.0 (https://github.com/kyutai-labs/pocket-tts, MIT,
+# Uses pocket-tts 4.0.2 (https://github.com/kyutai-labs/pocket-tts, MIT,
 # Copyright (c) Kyutai) as the reference the Rust port is compared to.
 """Fixtures des essais Rust du moteur de lecture (src-tauri/src/tts/fixtures/).
 
 unit <voix> <sortie> : pour chaque langue, jetons du tokenizer Python
     (`tokenizers`, comme pocket_tts) sur un petit corpus, décodages,
-    `prepare_text_prompt` et `split_into_best_sentences` du paquet, avec le
-    sous-ensemble du vocabulaire qu'il touche (le Viterbi ne voit que les
+    `prepare_text_prompt` et `split_into_best_sentences` du paquet (morceaux
+    de 50 jetons dans `chunks`, de 25 dans `chunks_25`, et dans `chained_25`
+    les mêmes tels que le modèle les reçoit quand ils s'enchaînent : texte
+    « précédent + espace + courant », `own_tokens` jetons pour le morceau
+    seul), avec
+    le sous-ensemble du vocabulaire qu'il touche (le Viterbi ne voit que les
     pièces présentes dans le texte : le résultat est le même qu'avec les
-    4 000) -> prompt-<langue>.json.
-reference <voix> <sortie> : boucle de référence (numpy + ONNX Runtime, 1 fil,
-    graphes finaux) avec un bruit imposé : conditionneur, premiers pas de
-    FlowLM, premiers blocs de Mimi, fin de la phrase -> reference-<langue>.json.
+    4 000) -> prompt-<langue>.json. `eos_tokens` et `fallback_tokens` sont
+    les jetons de coupe du paquet (`_marker_tokens` depuis la 4.0 : la marque
+    seule ou soudée à un fermant, comme « ." » en anglais).
+reference <voix> <sortie> [<export>] : boucle de référence (numpy + ONNX
+    Runtime, 1 fil, graphes finaux) avec un bruit imposé : conditionneur,
+    premiers pas de FlowLM, premiers blocs de Mimi, fin de la phrase ->
+    reference-<langue>.json. Avec <export> (dossier des exports, un
+    sous-dossier par langue) : FlowLM fp32 au lieu de l'int8 livré. Les
+    nombres de l'int8 dépendent du processeur (VNNI ou non) et de la version
+    d'ONNX Runtime : régénérer la référence int8 sur la machine des essais,
+    avec la version d'ONNX Runtime de l'app (packaging/onnxruntime.env). Le
+    fichier dit d'où il vient (`onnxruntime`, `int8_kernel`) : le contrat
+    Rust ne compare les nombres de l'int8 de près que s'il tourne dans les
+    mêmes conditions.
 
 <voix> : dossier des voix assemblées (assemble.py), un sous-dossier
 pocket-tts-<langue> par langue.
@@ -46,6 +60,23 @@ CORPUS = {
         "Il est quatorze heures trente.",
         "Il a dit « oui »",
         "A P I REST et G P U.",
+        # Cas dont le résultat a changé entre pocket-tts 3.3.0 et 4.0.2.
+        "Le prix – élevé – est de 822,95 €, taxes comprises, et il augmente encore cette année.",
+        "Il arrive entre 10 h – 12 h.",
+        "«bonjour», dit-elle.",
+        "\"salut\" les amis",
+        "(voir la note) c'est important",
+        "Il a dit « Stop. » Puis il est parti.",
+        "Rendez-vous à 5 p.m., et pas plus tard.",
+        "Voir www.kyutai.org pour la suite. Merci.",
+        "Le Dr. Martin arrive. Il est en retard.",
+        "Pi vaut 3.14. Et e vaut 2.71. C'est tout.",
+        "Le total est de 3,14, puis 2,71, enfin 1,41, et rien d'autre à signaler dans ce long rapport annuel de la société, vraiment rien du tout.",
+        "Il a crié « Attention ! », puis il a couru.",
+        "Elle demande : « Tu viens ? » Il répond : « Oui. »",
+        "Fin de phrase.. ; suite",
+        "Une liste : un, deux ; trois –",
+        "Attendez (un instant.) Voilà.",
     ],
     "en": [
         "Hello! How are you?",
@@ -63,6 +94,20 @@ CORPUS = {
         "Coffee 🙂 and tea 東京 are ready.\nShall we go?",
         "“Why?”, he asked.",
         "The A P I and the G P U.",
+        # Cas dont le résultat a changé entre pocket-tts 3.3.0 et 4.0.2.
+        "“hello,” she said.",
+        "\"hello,\" she said",
+        "She said “Stop.” Then she left.",
+        "He whispered (quietly.) Nobody heard.",
+        "Meet me at 5 p.m., and bring Dr. Miller. Thanks.",
+        "The fee is $822.95, which is a lot, and it keeps going up every single year without any explanation from the company at all.",
+        "Visit www.kyutai.org today. It is free.",
+        "I counted to 3. 14 people were there.",
+        "Pi is 3.14. That is all.",
+        "It’s ‘fine’, really.",
+        "Use e.g. this one. Or that one.",
+        "“Really?”, and then he left. She stayed.",
+        "Wait –",
     ],
     "es": [
         "¡Hola! ¿Cómo estás?",
@@ -79,6 +124,14 @@ CORPUS = {
         "con algunas palabras más.",
         "El café 🙂 y el té 東京 están listos.\n¿Vamos?",
         "La A P I REST y la G P U de Nvidia.",
+        # Cas dont le résultat a changé entre pocket-tts 3.3.0 et 4.0.2.
+        "El precio – alto – es de 822,95 €, impuestos incluidos, y sigue subiendo cada año sin ninguna explicación de la empresa.",
+        "«hola», dijo ella.",
+        "Dijo «Alto.» Luego se fue.",
+        "(véase la nota) es importante",
+        "Quedamos a las 5 p.m., y no más tarde.",
+        "Pi vale 3.14. Eso es todo.",
+        "¿vienes? ¡claro que sí!",
     ],
 }
 
@@ -93,6 +146,32 @@ REFERENCE_BLOCKS = 4
 NOISE_SEED = 1234
 
 
+def int8_kernel():
+    """Famille des noyaux int8 d'ONNX Runtime sur ce processeur : avec VNNI le
+    produit u8 x s8 est exact, sans lui il sature (d'autres nombres)."""
+    try:
+        with open("/proc/cpuinfo") as cpuinfo:
+            flags = next((line.split(":", 1)[1].split() for line in cpuinfo if line.startswith("flags")), [])
+    except OSError:
+        return "unknown"
+    return "vnni" if {"avx512_vnni", "avx_vnni"} & set(flags) else "no-vnni"
+
+
+def compact(value):
+    """Flottants écrits au plus court : un float32 garde sa valeur exacte en
+    9 chiffres au plus (fichiers deux fois plus petits)."""
+    import numpy as np
+
+    if isinstance(value, float):
+        short = np.float32(value)
+        return float(str(short)) if float(short) == value else value
+    if isinstance(value, list):
+        return [compact(item) for item in value]
+    if isinstance(value, dict):
+        return {key: compact(item) for key, item in value.items()}
+    return value
+
+
 def config(lang):
     from pocket_tts.utils.config import CONFIGS_DIR, load_config
 
@@ -105,7 +184,10 @@ class Recorder:
     def __init__(self, path):
         import tokenizers
 
-        self.tok = tokenizers.Tokenizer.from_file(str(path))
+        tok = tokenizers.Tokenizer.from_file(str(path))
+        # tokenizers >= 1.0 : encode et decode sont sur le tokenizer compilé.
+        compile_ = getattr(tok, "compile", None)
+        self.tok = compile_() if compile_ is not None else tok
         self.seen = set()
 
     def encode(self, text):
@@ -139,7 +221,46 @@ def mini_vocab(path, seen):
 
 
 def unit(voices: Path, out: Path):
+    from pocket_tts.models import text_chunking
     from pocket_tts.models.text_chunking import prepare_text_prompt, split_into_best_sentences
+
+    def split(tok, text, max_tokens, options):
+        items = []
+        for chunk in split_into_best_sentences(tok, text, max_tokens, *options):
+            prepared_chunk, guess = prepare_text_prompt(chunk, *options)
+            ids = tok.encode(prepared_chunk)
+            items.append(
+                {
+                    "text": prepared_chunk,
+                    "tokens": ids,
+                    "frames_after_eos": guess + 2,
+                    "max_gen_len": math.ceil((len(ids) / 3.0 + 2.0) * 12.5),
+                }
+            )
+        return items
+
+    def chained(tok, text, options):
+        """Morceaux de 25 jetons tels que le modèle les reçoit avec l'enchaînement
+        (TTSModel.generate_audio_stream, teacher_force_previous_chunk)."""
+        items = []
+        previous = None
+        for chunk in split_into_best_sentences(tok, text, 25, *options):
+            fed = chunk if previous is None else f"{previous} {chunk}"
+            prepared, _ = prepare_text_prompt(fed, *options)
+            own, guess = prepare_text_prompt(chunk, *options)
+            ids = tok.encode(prepared)
+            items.append(
+                {
+                    "chunk": chunk,
+                    "text": prepared,
+                    "tokens": ids,
+                    "frames_after_eos": guess + 2,
+                    "max_gen_len": math.ceil((len(ids) / 3.0 + 2.0) * 12.5),
+                    "own_tokens": len(tok.encode(own)),
+                }
+            )
+            previous = chunk
+        return items
 
     out.mkdir(parents=True, exist_ok=True)
     for lang in LANGS:
@@ -153,7 +274,7 @@ def unit(voices: Path, out: Path):
             cfg.capitalize_first_letter,
             cfg.replace_characters,
         )
-        encode, decode, prepare, chunks = [], [], [], []
+        encode, decode, prepare, chunks, chunks_25, chained_25 = [], [], [], [], [], []
         for text in CORPUS[lang]:
             ids = tok.encode(text)
             encode.append([text, ids])
@@ -161,22 +282,15 @@ def unit(voices: Path, out: Path):
                 decode.append([part, tok.decode(part)])
             prepared, guess = prepare_text_prompt(text, *options)
             prepare.append([text, prepared, guess])
-            parts = split_into_best_sentences(tok, text, 50, *options)
-            items = []
-            for chunk in parts:
-                prepared_chunk, guess = prepare_text_prompt(chunk, *options)
-                ids = tok.encode(prepared_chunk)
-                items.append(
-                    {
-                        "text": prepared_chunk,
-                        "tokens": ids,
-                        "frames_after_eos": guess + 2,
-                        "max_gen_len": math.ceil((len(ids) / 3.0 + 2.0) * 12.5),
-                    }
-                )
-            chunks.append([text, items])
-        _, *eos = tok.encode(".!...?")
-        _, *fallback = tok.encode(",;:")
+            chunks.append([text, split(tok, text, 50, options)])
+            chunks_25.append([text, split(tok, text, 25, options)])
+            chained_25.append([text, chained(tok, text, options)])
+        if hasattr(text_chunking, "_marker_tokens"):
+            eos = text_chunking._marker_tokens(tok, (".", "!", "...", "?"))
+            fallback = text_chunking._marker_tokens(tok, (",", ";", ":"))
+        else:  # pocket-tts < 4
+            _, *eos = tok.encode(".!...?")
+            _, *fallback = tok.encode(",;:")
         fixture = {
             "language": lang,
             "tokenizer": mini_vocab(path, tok.seen),
@@ -186,13 +300,15 @@ def unit(voices: Path, out: Path):
             "decode": decode,
             "prepare": prepare,
             "chunks": chunks,
+            "chunks_25": chunks_25,
+            "chained_25": chained_25,
         }
         target = out / f"prompt-{lang}.json"
         target.write_text(json.dumps(fixture, ensure_ascii=False, separators=(",", ":")))
         print(target, target.stat().st_size, "bytes,", len(fixture["tokenizer"]["vocab"]), "pieces")
 
 
-def reference(voices: Path, out: Path):
+def reference(voices: Path, out: Path, export: Path | None = None):
     import numpy as np
     import onnxruntime as ort
     from safetensors.numpy import load_file
@@ -227,7 +343,8 @@ def reference(voices: Path, out: Path):
             np.stack(caches, 0)[:, :, :p0].transpose(2, 0, 1, 3, 4)
         )  # [P, L, 2, H, D]
         tc = ort.InferenceSession(str(d / "text_conditioner.onnx"), so)
-        fl = ort.InferenceSession(str(d / "flow_lm_step.int8.onnx"), so)
+        flow = export / lang / "flow_lm_step.onnx" if export else d / "flow_lm_step.int8.onnx"
+        fl = ort.InferenceSession(str(flow), so)
         mi = ort.InferenceSession(str(d / "mimi_decoder.onnx"), so)
         rng = np.random.default_rng(NOISE_SEED)
         noise = (rng.standard_normal((max_gen_len, 32)) * math.sqrt(0.3)).astype(np.float32)
@@ -289,6 +406,9 @@ def reference(voices: Path, out: Path):
         fixture = {
             "language": lang,
             "voice": voice,
+            "flow": "fp32" if export else "int8",
+            "onnxruntime": ort.__version__,
+            "int8_kernel": int8_kernel(),
             "text": text,
             "tokens": tokens,
             "voice_positions": p0,
@@ -309,10 +429,13 @@ def reference(voices: Path, out: Path):
             "audio_rms": float(np.sqrt((audio**2).mean())),
         }
         target = out / f"reference-{lang}.json"
-        target.write_text(json.dumps(fixture, ensure_ascii=False, separators=(",", ":")))
+        target.write_text(json.dumps(compact(fixture), ensure_ascii=False, separators=(",", ":")))
         print(target, target.stat().st_size, "bytes; frames", frames, "eos", eos_step)
 
 
 if __name__ == "__main__":
     mode, voices, out = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
-    {"unit": unit, "reference": reference}[mode](voices, out)
+    if mode == "reference" and len(sys.argv) > 4:
+        reference(voices, out, Path(sys.argv[4]))
+    else:
+        {"unit": unit, "reference": reference}[mode](voices, out)

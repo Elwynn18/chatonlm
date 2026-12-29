@@ -17,8 +17,15 @@ Avec --release <dossier>, y écrit aussi nos graphes sous les noms des assets
 de la release GitHub (mimi_decoder.onnx, <langue>-flow_lm_step.int8.onnx,
 <langue>-text_conditioner.onnx).
 
+Avec --mimi <fichier>, ce décodeur Mimi remplace celui des exports (qui doivent
+rester identiques entre eux) : les poids de Mimi n'ont pas changé entre
+pocket-tts 3.3.0 et 4.0.2, garder le fichier déjà publié évite de le faire
+retélécharger (à n'utiliser qu'après avoir vérifié que les sorties sont les
+mêmes).
+
 Usage : assemble.py <sortie> --export fr=<dossier> --export en=<dossier>
         --export es=<dossier> [--flow flow_lm_step.int8.onnx] [--release <dossier>]
+        [--mimi <mimi_decoder.onnx>]
 
 Les valeurs imprimées vont dans `CATALOG` de src-tauri/src/tts/models.rs.
 """
@@ -30,10 +37,11 @@ import urllib.request
 from pathlib import Path
 
 KYUTAI = "https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolve"
-VOICES_REVISION = "4e1e0a3e611c51c0b4ed8174fc10f32a54644303"
+VOICES_REVISION = "0fc18535ef60b43603130f82832a2b6dbbe6b04b"
 
 # Langue -> (voix, tokenizer.json et sa révision, voix et sa révision). Révisions de
-# pocket-tts 3.3.0 (config/<langue>.yaml, utils.get_predefined_voice).
+# pocket-tts 4.0.2 (config/<langue>.yaml, utils.get_predefined_voice) ; les tokenizers n'ont
+# pas changé depuis la 3.3.0.
 LANGUAGES = {
     "fr": (
         "estelle",
@@ -86,6 +94,7 @@ def main():
     parser.add_argument("--export", action="append", required=True, help="<langue>=<dossier>")
     parser.add_argument("--flow", default="flow_lm_step.int8.onnx", help="FlowLM int8 de l'export")
     parser.add_argument("--release", type=Path)
+    parser.add_argument("--mimi", type=Path, help="décodeur Mimi à livrer à la place de l'export")
     args = parser.parse_args()
 
     exports = dict(item.split("=", 1) for item in args.export)
@@ -98,13 +107,14 @@ def main():
         src = Path(exports[lang])
         dst = args.out / f"pocket-tts-{lang}"
         dst.mkdir(parents=True, exist_ok=True)
-        place(src / "mimi_decoder.onnx", dst / "mimi_decoder.onnx")
+        mimi_file = args.mimi or src / "mimi_decoder.onnx"
+        place(mimi_file, dst / "mimi_decoder.onnx")
         place(src / args.flow, dst / "flow_lm_step.int8.onnx")
         place(src / "text_conditioner.onnx", dst / "text_conditioner.onnx")
         download(*tokenizer, dst / "tokenizer.json")
         download(*voice_file, dst / f"{voice}.safetensors")
         if args.release:
-            place(src / "mimi_decoder.onnx", args.release / "mimi_decoder.onnx")
+            place(mimi_file, args.release / "mimi_decoder.onnx")
             place(src / args.flow, args.release / f"{lang}-flow_lm_step.int8.onnx")
             place(src / "text_conditioner.onnx", args.release / f"{lang}-text_conditioner.onnx")
     print()

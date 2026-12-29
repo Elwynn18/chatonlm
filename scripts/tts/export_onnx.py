@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 Elwynn18 and ChatonLM contributors
 #
-# Inspired by pocket-tts 3.3.0 (https://github.com/kyutai-labs/pocket-tts,
+# Inspired by pocket-tts 4.0.2 (https://github.com/kyutai-labs/pocket-tts,
 # MIT, Copyright (c) Kyutai): the official modules are reused for their
 # weights; the streaming steps are rewritten as stateless functions.
 """Export ONNX de Pocket TTS (modèle 6 couches d'une langue), sans état caché.
@@ -26,6 +26,12 @@ reste du côté de l'appelant (Rust, `src-tauri/src/tts/engine.rs`) :
 
 Aucune dimension nulle (torch.export spécialiserait) : l'appelant passe le
 texte et BOS ensemble au premier pas (le transformer est causal).
+
+Enchaînement des morceaux (`teacher_force_previous_chunk` de pocket-tts
+4.0.2) : aucun graphe de plus. Le morceau suivant passe en un seul appel de
+flow_lm_step le texte, BOS, puis les `next_embeds` gardés du morceau précédent
+(un par latent forcé) ; la dernière ligne donne le premier latent nouveau.
+Boucle de référence : reference_chained.py.
 
 Usage : export_onnx.py <langue> <dossier de sortie> [--only text|flow|mimi]
 <langue> : nom de configuration de pocket_tts (french, spanish, english...).
@@ -70,6 +76,8 @@ def layer_step(layer, x, past_k, past_v, positions, mask, max_period):
     h = layer.norm1(x)
     qkv = attn.in_proj(h)
     B, T, _ = qkv.shape
+    # pocket-tts 4.0.2 : q large de attn_dim, puis k et v (num_kv_heads têtes). Les modèles
+    # exportés ont attn_dim = d_model et autant de têtes k/v que de têtes (vérifié à l'export).
     q, k, v = qkv.view(B, T, 3, attn.num_heads, attn.dim_per_head).unbind(2)
     q, k = rope(q, k, positions, max_period)
     qh, kh, vh = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
@@ -90,7 +98,7 @@ class TextConditioner(nn.Module):
 
     def forward(self, token_ids):
         bos = self.f.input_linear(self.f.bos_emb.view(1, 1, -1))
-        return self.f.conditioner.embed(token_ids), bos
+        return self.f.conditioner(token_ids), bos
 
 
 class FlowLMStep(nn.Module):
@@ -222,10 +230,26 @@ class MimiDecoder(nn.Module):
         return x, present, torch.cat([t.reshape(-1) for t in new_states])
 
 
+def check_supported(model):
+    """Refuse une architecture que les fonctions sans état ne reproduisent pas (variantes
+    ajoutées par pocket-tts 4 : attention groupée, tête sans temps, projections)."""
+    f = model.flow_lm
+    assert getattr(f, "flow_type", "lsd") == "lsd", f"flow type {f.flow_type}: not exported"
+    assert getattr(f, "z_proj", None) is None, "z_proj: not exported"
+    assert model.sampler_decode_steps == 1, "one LSD step is fused in the graph"
+    assert model.noise_clamp is None, "noise clamp: left to the caller"
+    for tr in (f.transformer, model.mimi.decoder_transformer.transformer):
+        for layer in tr.layers:
+            attn = layer.self_attn
+            assert getattr(attn, "num_kv_heads", attn.num_heads) == attn.num_heads
+            assert getattr(attn, "attn_dim", attn.embed_dim) == attn.embed_dim
+
+
 def export(language: str, out: Path, only: str | None):
     out.mkdir(parents=True, exist_ok=True)
     model = TTSModel.load_model(language=language)
     model.eval()
+    check_supported(model)
     f = model.flow_lm
     L = len(f.transformer.layers)
     H = f.transformer.layers[0].self_attn.num_heads

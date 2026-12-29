@@ -88,6 +88,11 @@ impl Output for FakeOutput {
     fn queued_end(&self) -> u64 {
         self.log.pushed.load(Ordering::Relaxed) as u64
     }
+
+    /// Sans horloge réglée par l'essai, le son est censé jouer encore.
+    fn silent(&self) -> bool {
+        (*self.log.clock.lock()).is_some_and(|played| played >= self.queued_end())
+    }
 }
 
 struct Rig {
@@ -745,6 +750,25 @@ fn automatic_reading_follows_a_reply_sentence_by_sentence() {
     assert!(rig.phases().contains(&(Some(42), ReadAloudPhase::Playing)));
     // Seule la première phrase est un « premier son ».
     assert_eq!(*rig.log.firsts.lock(), [true, false]);
+}
+
+/// Une phrase qui arrive quand tout le son d'avant est déjà sorti repart
+/// comme un premier son (rendue au plus vite, sans enchaînement).
+#[test]
+fn a_sentence_after_a_silence_is_a_first_sound_again() {
+    let rig = rig();
+    rig.read_aloud.set_auto_read(true);
+    // Horloge loin devant : tout ce qui est poussé est aussitôt joué.
+    *rig.log.clock.lock() = Some(u64::MAX);
+    rig.observe(user_message());
+    rig.observe(reply_started(42));
+    rig.observe(content("Hello there. How"));
+    rig.observe(content(" are you?"));
+    rig.observe(done(42));
+    wait("the end of the reading", || {
+        rig.spoken().len() == 2 && idle(&rig)
+    });
+    assert_eq!(*rig.log.firsts.lock(), [true, true]);
 }
 
 #[test]

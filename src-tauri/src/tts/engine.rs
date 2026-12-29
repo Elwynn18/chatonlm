@@ -2,18 +2,23 @@
 // SPDX-FileCopyrightText: Kyutai
 // SPDX-FileCopyrightText: 2026 Elwynn18 and ChatonLM contributors
 //
-// Generation loop translated to Rust from pocket-tts 3.3.0
+// Generation loop translated to Rust from pocket-tts 4.0.2
 // (https://github.com/kyutai-labs/pocket-tts), file
-// pocket_tts/models/tts_model.py (_generate, _autoregressive_generation,
+// pocket_tts/models/tts_model.py (generate_audio_stream with
+// teacher_force_previous_chunk, _generate, _autoregressive_generation,
 // _decode_audio_worker), over our ONNX export (scripts/tts/).
 // Modified for ChatonLM: early stops are retried once (audio held back until
-// the chunk is long enough), stop flag checked at every frame.
+// the chunk is long enough), stop flag checked at every frame; the forced
+// frames of the previous chunk and the first new step go through the model
+// in a single call; chaining carries on from one call to the next within a
+// reading.
 
-//! Synthèse Pocket TTS sur ONNX Runtime (rapport 57, contrat 59 § 6).
+//! Synthèse Pocket TTS sur ONNX Runtime (rapport 57, contrat 59 § 6 ;
+//! enchaînement : rapport 116 § 4).
 //!
 //! Trois sessions `ort` (1 fil chacune) créées après
 //! `dictation::onnx::ensure()` : conditionneur de texte et pas FlowLM (par
-//! langue), décodeur Mimi (commun). Boucle de pocket-tts 3.3.0
+//! langue), décodeur Mimi (commun). Boucle de pocket-tts 4.0.2
 //! (`TTSModel._generate`, MIT, Kyutai) : pour chaque morceau, l'état de la
 //! voix est recopié, le texte et BOS passent ensemble au premier pas, puis un
 //! pas par trame de 80 ms (bruit normal d'écart-type √0,3), fin quand le
@@ -22,16 +27,32 @@
 //! fur et à mesure (lot = ce qui attend ; le premier seul), état de Mimi
 //! remis à zéro à chaque morceau.
 //!
+//! Enchaînement des morceaux (`teacher_force_previous_chunk` du paquet) : un
+//! morceau qui suit un autre dans la même lecture le continue au lieu de
+//! repartir de la voix seule. Son texte est précédé de celui du morceau
+//! précédent (`prompt::chunk`), et le premier appel de FlowLM reçoit
+//! `[texte ; BOS ; next_embeds de chaque trame gardée du morceau précédent]`
+//! avec le cache de la voix : il fait à la fois le préremplissage et le
+//! premier pas (le graphe ne rend que la dernière ligne). Mimi, reparti de
+//! zéro, décode d'abord les 12 dernières trames du morceau précédent (son
+//! jeté) : la suite s'entend sans reprise ni fondu. Un morceau qui ne suit
+//! rien (début d'une lecture) commence par un fondu d'entrée de 5 ms. Ce
+//! qu'un morceau laisse au suivant ([`Carry`]) reste dans le moteur d'un
+//! appel à l'autre : le service donne les phrases une à une, et la suite
+//! d'une lecture (`first_sound` faux) s'enchaîne sur la phrase précédente.
+//!
 //! Le texte reçu est déjà prétraité ; la préparation propre au modèle et le
 //! découpage en morceaux sont dans `prompt`.
 //!
 //! Garde des arrêts prématurés (propre à ChatonLM) : un morceau qui finit
-//! avant la moitié de la durée attendue pour ses jetons est refait une fois.
-//! Pour pouvoir le refaire sans rien répéter à l'oreille, le son d'un
-//! morceau n'est envoyé qu'une fois ce seuil atteint (le reste suit en
-//! flux). Exception : le premier morceau d'une lecture ne retient pas son
-//! son plus de `FIRST_SOUND_BUDGET` (premier son rapide même sur un
-//! processeur lent) ; déjà entendu, il n'est pas refait.
+//! avant la moitié de la durée attendue pour ses jetons (les siens seuls,
+//! pas ceux du texte double) est refait une fois, avec le même préfixe
+//! (mêmes trames forcées, même réchauffement de Mimi) ; le morceau suivant
+//! s'enchaîne sur l'essai retenu. Pour pouvoir le refaire sans rien répéter
+//! à l'oreille, le son d'un morceau n'est envoyé qu'une fois ce seuil
+//! atteint (le reste suit en flux). Exception : le premier morceau d'une
+//! lecture ne retient pas son son plus de `FIRST_SOUND_BUDGET` (premier son
+//! rapide même sur un processeur lent) ; déjà entendu, il n'est pas refait.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -78,13 +99,24 @@ const MIMI_CONV_LEN: usize = 14_720;
 /// Température de l'échantillonnage (`default_temperature`).
 const TEMPERATURE: f64 = 0.3;
 const EOS_THRESHOLD: f32 = -4.0;
-/// Fin ignorée avant cette trame (`_MIN_FRAMES_BEFORE_EOS`).
+/// Fin ignorée avant cette trame (`_MIN_FRAMES_BEFORE_EOS`), comptée sur
+/// les trames nouvelles du morceau.
 const MIN_FRAMES_BEFORE_EOS: usize = 6;
+/// Enchaînement : dernières trames du morceau précédent que Mimi décode
+/// d'abord, son jeté (`_DECODER_WARMUP_FRAMES`).
+const WARMUP_FRAMES: usize = 12;
+/// Fondu d'entrée d'un morceau qui ne suit rien : 5 ms (`sample_rate // 200`),
+/// rampe `linspace(0, 1, 120)`. Un état de Mimi neuf met une petite marche
+/// dans ses premiers échantillons (un clic).
+const FADE_SAMPLES: usize = SAMPLE_RATE as usize / 200;
 
 /// Garde des arrêts prématurés : durée parlée par jeton, médiane du banc
 /// d'écoute (rapport 57 § 8, int8 et PyTorch, 4 textes par langue : fr
 /// 0,126 à 0,165 s, en 0,161 à 0,214 s, es 0,183 à 0,209 s) ; un morceau
 /// plus court que `EARLY_STOP_RATIO` fois sa durée attendue est refait.
+/// Mêmes valeurs pour les morceaux de 25 jetons enchaînés de la 4.0.2
+/// (rapport 116 § 2 : 32 morceaux mesurés, tous entre 1,2 et 2,75 fois le
+/// seuil ; voir l'essai `the_guard_sits_below_measured_durations`).
 fn seconds_per_token(language: VoiceLanguage) -> f64 {
     match language {
         VoiceLanguage::Fr => 0.14,
@@ -100,9 +132,10 @@ const EARLY_STOP_RATIO: f64 = 0.5;
 const FIRST_SOUND_BUDGET: Duration = Duration::from_millis(300);
 
 /// Trames à atteindre pour qu'un morceau ne soit pas un arrêt prématuré
-/// (au plus son plafond).
+/// (au plus son plafond), d'après ses jetons à lui : le texte du morceau
+/// précédent, redonné au modèle par l'enchaînement, n'est pas redit.
 fn guard_frames(chunk: &Chunk, language: VoiceLanguage) -> usize {
-    let expected = chunk.tokens.len() as f64 * seconds_per_token(language);
+    let expected = chunk.own_tokens as f64 * seconds_per_token(language);
     ((EARLY_STOP_RATIO * expected * prompt::FRAME_RATE).ceil() as usize).min(chunk.max_frames)
 }
 
@@ -338,6 +371,9 @@ impl MimiModel for OnnxMimi {
 }
 
 enum ToMimi {
+    /// Début d'un morceau enchaîné : dernières trames du morceau précédent,
+    /// `[N, LATENT]`, décodées pour l'état seulement (son jeté).
+    Warmup(Vec<f32>),
     Latent([f32; LATENT]),
     /// Fin du morceau : décoder ce qui reste, remettre l'état à zéro.
     End,
@@ -372,18 +408,37 @@ impl MimiThread {
                 let mut failed = false;
                 while let Ok(job) = inbox.recv() {
                     let mut end = matches!(job, ToMimi::End);
-                    if let ToMimi::Latent(latent) = job {
-                        batch.extend_from_slice(&latent);
-                        // Tout ce qui attend, en un seul appel.
-                        while let Ok(next) = inbox.try_recv() {
-                            match next {
-                                ToMimi::Latent(latent) => batch.extend_from_slice(&latent),
-                                ToMimi::End => {
-                                    end = true;
-                                    break;
+                    match job {
+                        ToMimi::Warmup(latents) => {
+                            // L'état avance comme si ces trames venaient
+                            // d'être dites ; leur son n'est pas rendu.
+                            if !failed
+                                && !skip.load(Ordering::Acquire)
+                                && let Err(error) = model.decode(&latents, &mut state)
+                            {
+                                failed = true;
+                                if outbox.send(FromMimi::Failed(error)).is_err() {
+                                    return;
+                                }
+                            }
+                            continue;
+                        }
+                        ToMimi::Latent(latent) => {
+                            batch.extend_from_slice(&latent);
+                            // Tout ce qui attend, en un seul appel.
+                            while let Ok(next) = inbox.try_recv() {
+                                match next {
+                                    ToMimi::Latent(latent) => batch.extend_from_slice(&latent),
+                                    ToMimi::End => {
+                                        end = true;
+                                        break;
+                                    }
+                                    // Seulement en tête d'un morceau.
+                                    ToMimi::Warmup(_) => {}
                                 }
                             }
                         }
+                        ToMimi::End => {}
                     }
                     if !batch.is_empty() && !failed && !skip.load(Ordering::Acquire) {
                         let reply = match model.decode(&batch, &mut state) {
@@ -446,12 +501,64 @@ struct Attempt {
     held: Vec<f32>,
     /// Son déjà envoyé (seuil atteint).
     released: bool,
+    /// Fondu d'entrée encore à faire (morceau qui ne suit rien).
+    fade_in: bool,
+    /// `next_embeds` de chaque trame gardée, `[frames, EMBED]` : ce que le
+    /// morceau suivant redonne à FlowLM.
+    embeds: Vec<f32>,
+    /// Latents de Mimi des trames gardées, `[frames, LATENT]`.
+    latents: Vec<f32>,
+}
+
+/// Ce qu'un morceau laisse au suivant, qui s'enchaîne sur lui.
+struct Carry {
+    /// Texte du morceau, tel que rendu par le découpeur.
+    text: String,
+    /// `next_embeds` de chacune de ses trames, `[n, EMBED]`.
+    embeds: Vec<f32>,
+    /// Ses dernières trames (au plus `WARMUP_FRAMES`) pour Mimi,
+    /// `[N, LATENT]`.
+    warmup: Vec<f32>,
+}
+
+impl Carry {
+    /// Suite possible après l'essai retenu d'un morceau ; `None` s'il n'a
+    /// donné aucune trame (le suivant repart de la voix seule).
+    fn after(text: &str, attempt: Attempt) -> Option<Self> {
+        if attempt.frames == 0 {
+            return None;
+        }
+        let kept = attempt.latents.len() / LATENT;
+        let warmup = attempt.latents[kept.saturating_sub(WARMUP_FRAMES) * LATENT..].to_vec();
+        Some(Self {
+            text: text.to_owned(),
+            embeds: attempt.embeds,
+            warmup,
+        })
+    }
+}
+
+/// Fondu d'entrée : les `FADE_SAMPLES` premiers échantillons montent de 0 à
+/// 1 (`linspace(0, 1, FADE_SAMPLES)`).
+fn fade_in(audio: &mut [f32]) {
+    for (index, sample) in audio.iter_mut().take(FADE_SAMPLES).enumerate() {
+        *sample *= index as f32 / (FADE_SAMPLES - 1) as f32;
+    }
 }
 
 /// Où va le son reçu de Mimi pendant un essai.
 fn route(attempt: &mut Attempt, audio: &[f32], stop: &AtomicBool, sink: &mut dyn FnMut(&[f32])) {
     if stop.load(Ordering::Acquire) {
         return;
+    }
+    let mut faded;
+    let mut audio = audio;
+    if attempt.fade_in {
+        // Premier bloc d'un morceau qui ne suit rien.
+        attempt.fade_in = false;
+        faded = audio.to_vec();
+        fade_in(&mut faded);
+        audio = &faded;
     }
     if attempt.released {
         sink(audio);
@@ -471,6 +578,9 @@ pub struct Synthesizer {
     noise: Box<dyn Noise>,
     /// Cache de FlowLM du morceau en cours, `[positions, KV_ROW]`.
     kv: Vec<f32>,
+    /// Dernier morceau dit, sur lequel la suite de la lecture s'enchaîne ;
+    /// vide au début d'une lecture, après un arrêt ou une erreur.
+    carry: Option<Carry>,
     first_sound_budget: Duration,
 }
 
@@ -528,6 +638,7 @@ impl Synthesizer {
             mimi: MimiThread::spawn(mimi)?,
             noise,
             kv: Vec::new(),
+            carry: None,
             first_sound_budget: FIRST_SOUND_BUDGET,
         })
     }
@@ -551,10 +662,13 @@ impl Synthesizer {
     /// appelé). Garde des arrêts prématurés : un morceau nettement plus
     /// court que prévu est refait une fois (son retenu jusqu'au seuil ; voir
     /// l'en-tête du module). `first_sound` : rien ne joue encore (début
-    /// d'une lecture) : le premier morceau ne retient pas son son plus de
-    /// `FIRST_SOUND_BUDGET`. Faux pour la suite d'une lecture automatique
-    /// (synthétisée pendant que la phrase précédente joue) : garde entière.
-    /// Après une erreur, le moteur reste utilisable.
+    /// d'une lecture) : le premier morceau ne suit rien (fondu d'entrée) et
+    /// ne retient pas son son plus de `FIRST_SOUND_BUDGET`. Faux pour la
+    /// suite d'une lecture (synthétisée pendant que la phrase précédente
+    /// joue, son son posé juste derrière) : garde entière, et le premier
+    /// morceau s'enchaîne sur le dernier de l'appel précédent. Après un
+    /// arrêt ou une erreur, le moteur reste utilisable et rien ne s'enchaîne
+    /// sur le morceau interrompu.
     pub fn speak_with(
         &mut self,
         text: &str,
@@ -563,16 +677,25 @@ impl Synthesizer {
         sink: &mut dyn FnMut(&[f32]),
     ) -> AppResult<()> {
         let started = Instant::now();
-        let chunks = prompt::chunks(&self.tokenizer, text, &self.config);
-        for (index, chunk) in chunks.iter().enumerate() {
+        // Retiré du moteur le temps de l'appel : un retour anticipé (arrêt,
+        // erreur) ne laisse rien sur quoi enchaîner.
+        let mut carry = self.carry.take().filter(|_| !first_sound);
+        let pieces = prompt::split(&self.tokenizer, text, prompt::MAX_TOKENS, &self.config);
+        let mut awaited = first_sound;
+        for piece in &pieces {
             if stop.load(Ordering::Acquire) {
                 return Ok(());
             }
-            let guard = guard_frames(chunk, self.language);
+            let previous = carry.as_ref().map(|carry| carry.text.as_str());
+            let Some(chunk) = prompt::chunk(&self.tokenizer, piece, previous, &self.config) else {
+                continue;
+            };
+            let guard = guard_frames(&chunk, self.language);
             // Premier son d'une lecture : retenu au plus jusqu'à cette
             // échéance.
-            let deadline = (first_sound && index == 0).then(|| started + self.first_sound_budget);
-            let first = self.attempt(chunk, guard, deadline, stop, sink)?;
+            let deadline = awaited.then(|| started + self.first_sound_budget);
+            awaited = false;
+            let first = self.attempt(&chunk, carry.as_ref(), guard, deadline, stop, sink)?;
             if first.stopped {
                 return Ok(());
             }
@@ -584,36 +707,46 @@ impl Synthesizer {
                         first.frames
                     );
                 }
+                carry = Carry::after(piece, first);
                 continue;
             }
-            // Fini avant le seuil : arrêt prématuré, un nouvel essai.
+            // Fini avant le seuil : arrêt prématuré, un nouvel essai, avec
+            // le même préfixe.
             crate::app_log!(
                 "chatonlm: read aloud: early stop ({} of {guard} frames), retrying",
                 first.frames
             );
-            let second = self.attempt(chunk, guard, deadline, stop, sink)?;
+            let second = self.attempt(&chunk, carry.as_ref(), guard, deadline, stop, sink)?;
             if second.stopped {
                 return Ok(());
             }
-            if !second.released {
+            // La suite s'enchaîne sur l'essai entendu.
+            let heard = if second.released {
+                second
+            } else {
                 let best = if second.frames >= first.frames {
                     second
                 } else {
                     first
                 };
                 sink(&best.held);
-            }
+                best
+            };
+            carry = Carry::after(piece, heard);
         }
+        self.carry = carry;
         Ok(())
     }
 
-    /// Un essai de `chunk` ; le son part dans `sink` dès `guard` trames, ou
-    /// dès `deadline` passée. Quoi qu'il arrive (fin, arrêt, erreur), Mimi
-    /// finit le morceau et repart de zéro, et aucun son ne reste en attente :
-    /// le moteur sert encore après une erreur.
+    /// Un essai de `chunk`, à la suite de `carry` s'il s'enchaîne ; le son
+    /// part dans `sink` dès `guard` trames, ou dès `deadline` passée. Quoi
+    /// qu'il arrive (fin, arrêt, erreur), Mimi finit le morceau et repart de
+    /// zéro, et aucun son ne reste en attente : le moteur sert encore après
+    /// une erreur.
     fn attempt(
         &mut self,
         chunk: &Chunk,
+        carry: Option<&Carry>,
         guard: usize,
         deadline: Option<Instant>,
         stop: &AtomicBool,
@@ -626,9 +759,14 @@ impl Synthesizer {
             stopped: false,
             held: Vec::new(),
             released: guard == 0,
+            // Un morceau enchaîné continue le son du précédent : pas de
+            // fondu.
+            fade_in: carry.is_none(),
+            embeds: Vec::new(),
+            latents: Vec::new(),
         };
         let mut failure = self
-            .generate(chunk, guard, deadline, stop, sink, &mut attempt)
+            .generate(chunk, carry, guard, deadline, stop, sink, &mut attempt)
             .err();
         // Fin du morceau (ou arrêt, ou erreur) : le reste du son, puis Mimi
         // à zéro.
@@ -668,9 +806,11 @@ impl Synthesizer {
 
     /// Boucle de FlowLM d'un essai ; les latents partent à Mimi. Une erreur
     /// (de FlowLM, ou rapportée par Mimi) l'arrête.
+    #[allow(clippy::too_many_arguments)]
     fn generate(
         &mut self,
         chunk: &Chunk,
+        carry: Option<&Carry>,
         guard: usize,
         deadline: Option<Instant>,
         stop: &AtomicBool,
@@ -681,6 +821,15 @@ impl Synthesizer {
         let (mut inputs, bos) = self.flow.condition(&tokens)?;
         inputs.extend_from_slice(&bos);
         let mut rows = tokens.len() + 1;
+        if let Some(carry) = carry {
+            // Enchaînement : Mimi se réchauffe sur les dernières trames du
+            // morceau précédent pendant que FlowLM relit toutes ses trames,
+            // déjà plongées, derrière le texte et BOS. Ce premier appel fait
+            // le préremplissage et le premier pas nouveau.
+            self.mimi.send(ToMimi::Warmup(carry.warmup.clone()))?;
+            inputs.extend_from_slice(&carry.embeds);
+            rows += carry.embeds.len() / EMBED;
+        }
         // Chaque morceau repart de l'état de la voix.
         self.kv.clear();
         self.kv
@@ -727,6 +876,9 @@ impl Synthesizer {
                 attempt.ended = true;
                 break;
             }
+            // Trame gardée : dite, et redonnée au morceau suivant.
+            attempt.embeds.extend_from_slice(&output.next_embeds);
+            attempt.latents.extend_from_slice(&output.mimi_latent);
             inputs = output.next_embeds;
             rows = 1;
             self.mimi.send(ToMimi::Latent(output.mimi_latent))?;

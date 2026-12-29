@@ -86,6 +86,10 @@ pub trait Output: Send + Sync {
     /// Fin de ce qui est en file, comptée comme [`Output::played`] : un son
     /// poussé avant l'appel est joué quand `played` l'atteint.
     fn queued_end(&self) -> u64;
+    /// Plus rien à jouer : tout ce qui a été poussé est sorti (silence).
+    fn silent(&self) -> bool {
+        self.played() >= self.queued_end()
+    }
 }
 
 /// Voix d'une langue, vue par le service.
@@ -1703,8 +1707,12 @@ impl Worker {
                 continue;
             }
             let (inner, id) = (&self.inner, self.id);
+            // Premier son de la lecture, ou phrase qui arrive après un
+            // silence (réponse en pause, synthèse en retard) : rendue au plus
+            // vite, sans s'enchaîner sur la phrase d'avant.
+            let first = !playing || output.silent();
             synth
-                .speak(&prepared, !playing, &self.stop, &mut |samples| {
+                .speak(&prepared, first, &self.stop, &mut |samples| {
                     output.push(samples);
                     if !playing {
                         playing = true;

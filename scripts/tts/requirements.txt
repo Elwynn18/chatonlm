@@ -1,14 +1,20 @@
-# Python 3.12. Versions of the environment that produced tts-models-v1.
+# Python 3.12. Versions of the environment that produced the pocket-tts 4.0.2 export.
+# pocket-tts 4.0.2 is a GitHub release only (PyPI stops at 4.0.1, which has no
+# teacher_force_previous_chunk): installed from the v4.0.2 tag.
+# onnxruntime stays at the version the app ships (packaging/onnxruntime.env): the int8
+# graph gives different numbers from one ONNX Runtime version to the next, so the
+# references of the Rust tests must come from the same version.
 --extra-index-url https://download.pytorch.org/whl/cpu
-pocket-tts==3.3.0
-torch==2.14.1+cpu
-onnx==1.23.2
+pocket-tts @ git+https://github.com/kyutai-labs/pocket-tts@5d508edee5daec438dbbed2c5714b55aaa49f751
+torch==2.16.0+cpu
+onnx==1.24.0
 onnxscript==0.7.2
-onnx-ir==1.0.0
+onnx-ir==1.2.0
 onnxruntime==1.28.0
-numpy==2.5.3
+numpy==2.6.0
+scipy==1.18.1
 safetensors==0.8.0
-tokenizers==0.23.2
-sentencepiece==0.2.2
-huggingface-hub==1.33.0
-ml_dtypes==0.6.0
+tokenizers==1.0.1
+sentencepiece==0.2.3
+huggingface-hub==2.8.0
+ml_dtypes==0.7.0

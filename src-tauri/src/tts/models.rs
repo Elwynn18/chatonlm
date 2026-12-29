@@ -23,7 +23,7 @@ use crate::dictation::onnx::RuntimeProblem;
 
 /// Dépôt et release GitHub de nos graphes ONNX.
 const RELEASE_REPO: &str = "Elwynn18/chatonlm";
-const RELEASE_TAG: &str = "tts-models-v1";
+const RELEASE_TAG: &str = "tts-models-v2";
 const GITHUB: &str = "https://github.com";
 /// Dépôt Hugging Face de Kyutai (sans clonage de voix, libre d'accès).
 const KYUTAI_REPO: &str = "kyutai/pocket-tts-without-voice-cloning";
@@ -70,9 +70,9 @@ pub const MODEL_LICENSE: &str = "CC BY 4.0";
 pub const MODEL_LICENSE_URL: &str =
     "https://huggingface.co/kyutai/pocket-tts-without-voice-cloning";
 
-/// Révision des voix précalculées de Kyutai (pocket-tts 3.3.0,
+/// Révision des voix précalculées de Kyutai (pocket-tts 4.0.2,
 /// `utils.get_predefined_voice`).
-const VOICES_REVISION: &str = "4e1e0a3e611c51c0b4ed8174fc10f32a54644303";
+const VOICES_REVISION: &str = "0fc18535ef60b43603130f82832a2b6dbbe6b04b";
 
 /// Textes des licences des voix.
 const CC0_URL: &str = "https://creativecommons.org/publicdomain/zero/1.0/legalcode";
@@ -98,12 +98,12 @@ const fn files(
         MIMI,
         ModelFile {
             path: "flow_lm_step.int8.onnx",
-            size: 115_693_467,
+            size: 115_679_771,
             sha256: flow_sha256,
         },
         ModelFile {
             path: "text_conditioner.onnx",
-            size: 16_534_643,
+            size: 16_534_933,
             sha256: text_sha256,
         },
         ModelFile {
@@ -148,16 +148,16 @@ const fn sources(
 }
 
 const EN_FILES: [ModelFile; 5] = files(
-    "89ae7a5ca0500a7abbf00332c22c5e266147bcabef281c2def0b2bdac4959f9f",
-    "8c0d4f3feb7c97ab38ac6999a8eed216c31b661ace43997c11d1d11284880048",
+    "600a0230b6bce6b87eab92c3e94baad517030a8e371a78d583d5179a46994685",
+    "0f325e934a4b18638d52bc4eafb73a05d9bd4f0aa9f57c32049887685f57da14",
     (
         245_020,
         "f498428e1eafee50492f7be13dc9bfafcfc12e508cd0eb1b01c92ecd5d8c6687",
     ),
     (
         "alba.safetensors",
-        6_195_000,
-        "d291428b416d6c36a1de7835e51dbe1e334b75e5af512bb18dd23a1047fe8f3b",
+        6_244_152,
+        "5850f417028fb2bf6de31e5e395e56ee7a21ac0e52ef31aebd4a6a2847d72e9c",
     ),
 );
 const EN_SOURCES: [Source; 5] = sources(
@@ -171,16 +171,16 @@ const EN_SOURCES: [Source; 5] = sources(
 );
 
 const ES_FILES: [ModelFile; 5] = files(
-    "34712e6cbb6fee08eefb7ca44f05f836ce88f24b2c2079acbbad0f98c94f08e4",
-    "95d1edfd7821b116a41c81d004c8e5a403e13a0c8cc020c485c17220c2809f01",
+    "e7e48d3908cbc2f5fa9e3a09972ddd1ff530fc3aa6b3478a1d7ee8403ae8f324",
+    "9ef655454ca2e93ddeb369f1543235ac8333c60d4c9560c8f9ff3bae5014de85",
     (
         246_610,
         "9ade09bbdc64ab2b59952b90773fa0890b780ece4fd5aef0d36a00c6ad5f0531",
     ),
     (
         "lola.safetensors",
-        5_949_240,
-        "9f7bef177c7a80bb1f8d0a0db0a77ad3d23f75ee2d627ea6ef70e2d843352e26",
+        5_457_720,
+        "967b8f08639345ff5ad1a912a5542fe421518c3f80b87d52078c6726348ab1e7",
     ),
 );
 const ES_SOURCES: [Source; 5] = sources(
@@ -194,16 +194,16 @@ const ES_SOURCES: [Source; 5] = sources(
 );
 
 const FR_FILES: [ModelFile; 5] = files(
-    "bfb1d5312cb1221c2b03424906dfe6b1437e1a170dd734f47f52bab73258739c",
-    "5e0e363a0065e0d6baaed3bbd83c482ecae48c7e5b6625bf524ca466039775ae",
+    "8d68a7a0f8e2b5cc9f4d5000a89673d27241bd6c0d98d6616b08868d2ff0ee8b",
+    "1b290d5ff7dc03768b6fc1e10aa163257dc06ac01aac785ba114552ccc8add6f",
     (
         246_403,
         "6211acffe9cb95172f71f0051f18e26ea305b2b32ea00b331ee976551c70887f",
     ),
     (
         "estelle.safetensors",
-        8_259_384,
-        "f763800c6865a7c13e3368db7c24345d7ab22abd06c2ca40a3428d14c5357248",
+        7_571_256,
+        "d9efd55657f74ba9483caec23f9fd1d155e121b058feef86af3760d54ea8aa15",
     ),
 );
 const FR_SOURCES: [Source; 5] = sources(
@@ -217,9 +217,11 @@ const FR_SOURCES: [Source; 5] = sources(
 );
 
 /// Le catalogue, dans l'ordre d'affichage (en, es, fr).
-/// Graphes exportés de pocket-tts 3.3.0 (poids : fr `8843db76`, es
-/// `4e1e0a3e`, en `e7205b6e`, config `english` = english_2026-09), FlowLM en int8 par canal
-/// (transformer seul), Mimi et conditionneur en fp32 (rapport 57).
+/// Graphes exportés de pocket-tts 4.0.2 (poids : fr et es `1e08e6a2`, en
+/// `a7056f50`, config `english` = english_2026-10), FlowLM en int8 par canal
+/// (transformer seul), Mimi et conditionneur en fp32 (rapport 57). Les
+/// tailles diffèrent toutes de celles de la 3.3.0 (release `tts-models-v1`),
+/// sauf Mimi et les tokenizers, inchangés : voir [`outdated`].
 pub const CATALOG: &[VoiceModel] = &[
     VoiceModel {
         id: "pocket-tts-en",
@@ -284,6 +286,25 @@ pub fn installed(root: &Path, model: &VoiceModel) -> bool {
         std::fs::metadata(dir.join(file.path))
             .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.size)
     })
+}
+
+/// Voix dont le dossier garde des fichiers d'une version précédente du
+/// catalogue (un fichier présent, à une autre taille que celle attendue) :
+/// à télécharger de nouveau, sans rien demander. Une voix jamais installée,
+/// ou dont le téléchargement a été interrompu (fichiers finis à la bonne
+/// taille, le reste absent), n'en fait pas partie.
+pub fn outdated(root: &Path) -> Vec<&'static str> {
+    CATALOG
+        .iter()
+        .filter(|model| {
+            let dir = root.join(model.id);
+            model.files.iter().any(|file| {
+                std::fs::metadata(dir.join(file.path))
+                    .is_ok_and(|metadata| metadata.is_file() && metadata.len() != file.size)
+            })
+        })
+        .map(|model| model.id)
+        .collect()
 }
 
 impl VoiceModel {
@@ -453,7 +474,7 @@ mod tests {
                             format!("languages/{folder}/tokenizer.json")
                         } else {
                             assert_eq!(file.path, voice);
-                            // Voix : révision des voix de pocket-tts 3.3.0.
+                            // Voix : révision des voix de pocket-tts 4.0.2.
                             assert_eq!(revision, VOICES_REVISION);
                             format!("languages/{folder}/embeddings/{voice}")
                         };
@@ -493,11 +514,11 @@ mod tests {
         assert_eq!(
             urls,
             [
-                "https://github.com/Elwynn18/chatonlm/releases/download/tts-models-v1/mimi_decoder.onnx",
-                "https://github.com/Elwynn18/chatonlm/releases/download/tts-models-v1/fr-flow_lm_step.int8.onnx",
-                "https://github.com/Elwynn18/chatonlm/releases/download/tts-models-v1/fr-text_conditioner.onnx",
+                "https://github.com/Elwynn18/chatonlm/releases/download/tts-models-v2/mimi_decoder.onnx",
+                "https://github.com/Elwynn18/chatonlm/releases/download/tts-models-v2/fr-flow_lm_step.int8.onnx",
+                "https://github.com/Elwynn18/chatonlm/releases/download/tts-models-v2/fr-text_conditioner.onnx",
                 "https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolve/8843db76457a91db32077edf8dfcd1c0e3e755fd/languages/french/tokenizer.json",
-                "https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolve/4e1e0a3e611c51c0b4ed8174fc10f32a54644303/languages/french/embeddings/estelle.safetensors",
+                "https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolve/0fc18535ef60b43603130f82832a2b6dbbe6b04b/languages/french/embeddings/estelle.safetensors",
             ]
         );
         // Adresse imposée (essais, e2e) : même chemin sur l'autre hôte.
@@ -533,5 +554,42 @@ mod tests {
             model.size(),
             model.files.iter().map(|file| file.size).sum::<u64>()
         );
+    }
+
+    /// Une voix installée par une version précédente (fichiers de la
+    /// release `tts-models-v1`, pocket-tts 3.3.0) est reconnue périmée ; ni
+    /// une voix absente, ni un téléchargement interrompu, ni une voix à jour.
+    #[test]
+    fn a_voice_of_the_previous_catalog_is_outdated() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(outdated(dir.path()), Vec::<&str>::new());
+        let write = |id: &str, name: &str, size: u64| {
+            let folder = dir.path().join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            let handle = std::fs::File::create(folder.join(name)).unwrap();
+            handle.set_len(size).unwrap();
+        };
+        // Française : fichiers de la 3.3.0 (Mimi et tokenizer inchangés).
+        write("pocket-tts-fr", "mimi_decoder.onnx", 41_603_900);
+        write("pocket-tts-fr", "flow_lm_step.int8.onnx", 115_693_467);
+        write("pocket-tts-fr", "text_conditioner.onnx", 16_534_643);
+        write("pocket-tts-fr", "tokenizer.json", 246_403);
+        write("pocket-tts-fr", "estelle.safetensors", 8_259_384);
+        // Anglaise : téléchargement interrompu (premiers fichiers finis, un
+        // morceau en cours).
+        let english = for_language(VoiceLanguage::En).unwrap();
+        write(english.id, english.files[0].path, english.files[0].size);
+        write(english.id, "flow_lm_step.int8.onnx.part", 1_000);
+        // Espagnole : à jour.
+        let spanish = for_language(VoiceLanguage::Es).unwrap();
+        for file in spanish.files {
+            write(spanish.id, file.path, file.size);
+        }
+        assert_eq!(outdated(dir.path()), ["pocket-tts-fr"]);
+        assert!(!installed(dir.path(), find("pocket-tts-fr").unwrap()));
+        // Seule la voix elle-même est d'une autre version : périmée aussi.
+        let voice = spanish.files.last().unwrap();
+        write(spanish.id, voice.path, 5_949_240);
+        assert_eq!(outdated(dir.path()), ["pocket-tts-es", "pocket-tts-fr"]);
     }
 }
