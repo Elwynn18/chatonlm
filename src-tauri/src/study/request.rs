@@ -520,6 +520,7 @@ mod tests {
             notice: None,
             cpu_only,
             params_label: None,
+            served_by: crate::engine::ServedBy::LlamaCpp,
         }
     }
 

@@ -157,7 +157,7 @@ pub(crate) fn fake_config(data: &Path) -> Config {
     config
 }
 
-fn bench_with(adjust: impl FnOnce(&mut Config)) -> Bench {
+pub(crate) fn bench_with(adjust: impl FnOnce(&mut Config)) -> Bench {
     let dir = temp_dir();
     let mut config = fake_config(&dir.path().join("data"));
     adjust(&mut config);
@@ -213,6 +213,21 @@ impl Bench {
         self.dir.path().join("data").join("logs")
     }
 
+    /// Dossier des données du banc.
+    #[cfg_attr(not(unix), allow(dead_code, reason = "essais de Colibrì, Unix"))]
+    pub fn data(&self) -> PathBuf {
+        self.dir.path().join("data")
+    }
+
+    /// Change l'architecture GGUF annoncée du modèle `id` (essais de
+    /// Colibrì : `llama` n'y est pas servie).
+    #[cfg_attr(not(unix), allow(dead_code, reason = "essais de Colibrì, Unix"))]
+    pub fn set_arch(&self, id: &str, arch: &str) {
+        if let Some(model) = self.models.models.lock().get_mut(id) {
+            model.arch = Some(arch.to_owned());
+        }
+    }
+
     /// Journal du modèle `id` (`llama-<modèle>.log`).
     pub fn log_of(&self, id: &str) -> PathBuf {
         self.logs().join(journal::file_name(id))
@@ -239,7 +254,7 @@ impl Bench {
     }
 }
 
-fn kept() -> LoadOptions {
+pub(crate) fn kept() -> LoadOptions {
     LoadOptions {
         keep_alive: KeepAlive::Forever,
         ..LoadOptions::default()
@@ -273,7 +288,7 @@ pub(crate) fn alive(pid: u32) -> bool {
 }
 
 /// Attend que `pid` soit fini (3 s au plus).
-async fn dead(pid: u32) -> bool {
+pub(crate) async fn dead(pid: u32) -> bool {
     let deadline = Instant::now() + Duration::from_secs(3);
     while alive(pid) {
         if Instant::now() > deadline {
@@ -285,7 +300,7 @@ async fn dead(pid: u32) -> bool {
 }
 
 /// Attend que `check` soit vrai (`limit` au plus).
-async fn until(limit: Duration, check: impl Fn() -> bool) -> bool {
+pub(crate) async fn until(limit: Duration, check: impl Fn() -> bool) -> bool {
     let deadline = Instant::now() + limit;
     while !check() {
         if Instant::now() > deadline {

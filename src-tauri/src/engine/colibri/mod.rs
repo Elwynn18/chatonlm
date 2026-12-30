@@ -28,17 +28,36 @@
 //! - [`manager`] : téléchargement, vérification, installation, annulation,
 //!   réglage, retrait (état Tauri [`Colibri`], événement [`STATUS_EVENT`]).
 //!
-//! Ce lot s'arrête au pack installé, vérifié, et à son état : rien ici ne
-//! lance l'interpréteur ni `coli`. Les lots suivants (import d'un modèle,
-//! lancement confiné, choix du moteur) partent de [`Pack::runtime`].
+//! Exécution (contrat 119 § 2 et 3), à partir de [`Pack::runtime`] :
+//! - [`families`] : architectures GGUF servies par la version épinglée ;
+//!   [`route`] : la règle « ce modèle va à Colibrì » (pack utilisable,
+//!   architecture servie, modèle plus gros que la mémoire) ;
+//! - [`import`] : un GGUF devient un dossier de modèle de Colibrì sous
+//!   `<données>/engine/colibri/models/<clé>/` (refait si le fichier a
+//!   bougé ou changé) ;
+//! - [`run`] : lancement confiné du serveur (environnement vidé, écritures
+//!   sous `<données>/engine/colibri/run/`, journal
+//!   `<données>/logs/colibri-<modèle>.log`), prêt, arrêt.
+//! - Le modèle servi est un modèle du moteur de texte comme les autres
+//!   (`engine::Engine` : liste, prêt, durée de garde, déchargement), jamais
+//!   en même temps qu'un modèle de `llama-server` ; il ne sert que la
+//!   conversation (`inference::Dialect::Colibri`).
+//! - Retrait du pack : tout `<données>/engine/colibri` est effacé, donc
+//!   aussi `run/` et `models/` (le modèle servi est d'abord déchargé :
+//!   commande `colibri_remove`) ; les journaux restent sous
+//!   `<données>/logs`.
 //!
 //! Linux et Windows : mêmes signatures, ce qui dépend du système dans
 //! `linux.rs` et `windows.rs` (droits, liens, bibliothèque du système).
 
 pub mod archive;
+pub mod families;
+pub mod import;
 pub mod manager;
 pub mod pack;
 pub mod pins;
+pub mod route;
+pub mod run;
 
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
@@ -61,6 +80,8 @@ mod os {
     pub fn missing_library() -> Option<&'static str> {
         None
     }
+
+    pub fn request_stop(_pid: u32, _stop_file: &std::path::Path) {}
 }
 
 use std::path::{Path, PathBuf};
@@ -95,9 +116,7 @@ pub fn missing_library() -> Option<&'static str> {
     os::missing_library()
 }
 
-/// Ce qu'un lancement de Colibrì reçoit (lots suivants : aucun appelant
-/// dans ce lot).
-#[allow(dead_code)]
+/// Ce qu'un lancement de Colibrì reçoit ([`run`], [`import`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ColibriRuntime {
     pub version: String,
@@ -111,8 +130,8 @@ pub struct ColibriRuntime {
     pub shaders_dir: PathBuf,
 }
 
-/// Pack sur le disque, partagé entre l'écran ([`Colibri`]) et, plus tard,
-/// le moteur (lancements).
+/// Pack sur le disque, partagé entre l'écran ([`Colibri`]) et le moteur de
+/// texte (`engine::Config::colibri`, lancements).
 #[derive(Clone)]
 pub struct Pack(Arc<Inner>);
 
@@ -211,10 +230,9 @@ impl Pack {
         self.0.removing.store(removing, Ordering::SeqCst);
     }
 
-    /// API DES LOTS SUIVANTS (aucun appelant dans ce lot : import d'un
-    /// modèle, lancement confiné, choix du moteur) : chemins du pack s'il
-    /// est installé, vérifié, activé, et pas en cours de retrait.
-    #[allow(dead_code)]
+    /// Chemins du pack s'il est installé, vérifié, activé, et pas en cours
+    /// de retrait : ce qu'il faut pour importer et servir un modèle
+    /// ([`run::Settings::runtime`]).
     pub fn runtime(&self) -> Option<ColibriRuntime> {
         if !self.enabled() || self.removing() {
             return None;
@@ -230,5 +248,7 @@ impl Pack {
     }
 }
 
+#[cfg(all(test, unix))]
+pub(crate) mod serve_tests;
 #[cfg(test)]
 mod tests;

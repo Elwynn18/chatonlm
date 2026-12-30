@@ -46,7 +46,7 @@ mod types;
 mod tests;
 
 // Réexportations : l'API du module.
-pub use api::{chat_once, health, infill, props};
+pub use api::{ColibriHealth, chat_once, health, health_colibri, infill, props};
 pub use error::InferenceError;
 pub use stream::{ChatStream, Event, chat_stream};
 pub use types::{
@@ -103,6 +103,13 @@ pub enum Dialect {
     /// `random_seed`, identifiants d'appels de neuf caractères ; tout champ
     /// inconnu y est refusé (422).
     Mistral,
+    /// Serveur de Colibrì (pack facultatif, `engine::colibri`, version
+    /// épinglée 2.5.0) : conversation seulement. Corps réduit aux champs
+    /// qu'il honore, `enable_thinking` toujours envoyé, message système en
+    /// tête, flux fini seulement par `[DONE]`, erreurs à sa façon, et aucun
+    /// des points d'accès propres à llama-server (`/infill`, `/tokenize`,
+    /// `/props`) : voir `dialect.rs` et [`InferenceError::ChatOnly`].
+    Colibri,
 }
 
 /// Adresse d'un `llama-server` (ou d'un fournisseur distant) et sa clé
@@ -179,6 +186,18 @@ impl Endpoint {
             dialect: Dialect::OpenAi,
             client,
         })
+    }
+
+    /// Serveur de Colibrì lancé par l'app sur 127.0.0.1 : comme
+    /// [`Endpoint::new`] (jamais de proxy, aucun en-tête `Origin` : le
+    /// serveur refuse une origine étrangère par 403), [`Dialect::Colibri`].
+    pub fn colibri(
+        base_url: impl Into<String>,
+        api_key: impl Into<String>,
+    ) -> Result<Self, InferenceError> {
+        let mut endpoint = Self::new(base_url, api_key)?;
+        endpoint.dialect = Dialect::Colibri;
+        Ok(endpoint)
     }
 
     pub fn with_idle_timeout(mut self, idle: Duration) -> Self {

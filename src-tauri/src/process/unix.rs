@@ -192,6 +192,24 @@ fn signal_group(pgid: u32, signal: libc::c_int) {
     }
 }
 
+/// SIGTERM au SEUL processus `pid` (le meneur de son groupe, pas encore
+/// récolté), sans toucher à ses enfants : un serveur qui arrête lui-même son
+/// moteur (Colibrì) le fait proprement ; ses enfants ne reçoivent rien.
+/// Jamais à 0, 1 ni à ChatonLM. Pas de pendant sous Windows (pas de
+/// signal).
+pub(crate) fn ask_to_stop(pid: u32) {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return;
+    };
+    if pid <= 1 || pid as u32 == std::process::id() {
+        return;
+    }
+    // SAFETY : appel système sans mémoire partagée.
+    unsafe {
+        libc::kill(pid, libc::SIGTERM);
+    }
+}
+
 /// SIGTERM au groupe, puis SIGKILL après `grace` ; attend la récolte,
 /// `kill_wait` au plus après SIGKILL (un processus bloqué dans le noyau,
 /// état D, ne meurt qu'au retour de son appel système) : au-delà, abandon

@@ -78,6 +78,11 @@ struct Gpu {
 
 impl Gpu {
     fn new() -> Gpu {
+        Self::with(|_| {})
+    }
+
+    /// Comme [`Gpu::new`], configuration du moteur retouchée par `adjust`.
+    fn with(adjust: impl FnOnce(&mut crate::engine::Config)) -> Gpu {
         let bench = FakeBench::new(&[
             (CHAT, "simple"),
             (CODER, "gpu-fimlines"),
@@ -94,10 +99,9 @@ impl Gpu {
             machine: parking_lot::Mutex::new(None),
         });
         machines.set_free(20 * GIB);
-        let engine = Engine::new(
-            crate::engine::tests::fake_config(&data_dir),
-            machines.clone(),
-        );
+        let mut config = crate::engine::tests::fake_config(&data_dir);
+        adjust(&mut config);
+        let engine = Engine::new(config, machines.clone());
         let access = Access::new(
             engine,
             bench.store().clone(),
@@ -215,6 +219,43 @@ async fn until(what: &str, check: impl Fn() -> bool) {
         assert!(Instant::now() < deadline, "{what}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+/// Un modèle que Colibrì sert (plus gros que la mémoire) ne sert jamais
+/// l'autocomplétion : « Préparer » ne le charge pas, et déjà chargé pour la
+/// conversation, il ne reçoit aucune proposition (Colibrì n'a pas
+/// `/infill`).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_served_by_colibri_never_completes() {
+    let mut trace = std::path::PathBuf::new();
+    let gpu = Gpu::with(|config| {
+        trace = crate::engine::colibri::serve_tests::fake_settings(config, true);
+    });
+    let chief = GpuChief::default();
+    let inputs = gpu.inputs(CHAT).await;
+    assert_eq!(
+        chief.prepare(&inputs, CODER).await.map(drop),
+        Err(Refusal::Paused(Reason::DoesNotFit))
+    );
+    assert!(gpu.engine().running().is_empty(), "nothing loaded");
+    assert!(!trace.join("spawns.log").exists(), "Colibrì never launched");
+    // Chargé par Colibrì pour la conversation : aucune proposition.
+    let lease = gpu
+        .engine()
+        .ensure(CODER, crate::engine::LoadOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(lease.served_by, crate::engine::ServedBy::Colibri);
+    assert_eq!(
+        chief
+            .complete(&inputs, &fim_params(CODER, "def f(", ")\n"))
+            .await
+            .map(drop),
+        Err(Refusal::Paused(Reason::DoesNotFit))
+    );
+    drop(lease);
+    gpu.shutdown().await;
 }
 
 /// Principe n° 1 : une proposition ne charge jamais le modèle ; seul
@@ -825,6 +866,7 @@ fn engine_models_become_the_facts_of_the_plan() {
         notice: None,
         cpu_only: false,
         params_label: Some("1.5B".into()),
+        served_by: crate::engine::ServedBy::LlamaCpp,
     };
     let facts = engine_facts(&[
         model("Qwen/Qwen2.5-Coder-1.5B-GGUF:Q8_0", ModelState::Ready),

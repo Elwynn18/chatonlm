@@ -486,6 +486,11 @@ impl GpuChief {
         let Some(options) = options else {
             return Err(Refusal::Paused(Reason::NotInstalled));
         };
+        // Un modèle que Colibrì servirait (plus gros que la mémoire) n'est
+        // jamais chargé pour l'autocomplétion : Colibrì n'a pas `/infill`.
+        if access.engine().colibri_serves(&local.id, options).await {
+            return Err(Refusal::Paused(Reason::DoesNotFit));
+        }
         // Une réponse (ou un autre travail) commence : le chargement est
         // arrêté (sinon le modèle prendrait la mémoire pendant la réponse),
         // sauf s'il sert aussi la conversation.
@@ -556,6 +561,10 @@ impl GpuChief {
         else {
             return Err(Refusal::Paused(Reason::NotLoaded));
         };
+        // Servi par Colibrì (plus gros que la mémoire) : pas de `/infill`.
+        if running.served_by == crate::engine::ServedBy::Colibri {
+            return Err(Refusal::Paused(Reason::DoesNotFit));
+        }
         let leaving = running.expires_at.is_some_and(|at| {
             let soon = std::time::SystemTime::now() + EXPIRY_MARGIN;
             let soon = soon

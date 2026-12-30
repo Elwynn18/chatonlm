@@ -538,6 +538,7 @@
     "remoteLimit": "{provider} indique que votre limite d'utilisation est atteinte.",
     "remoteUnreachable": "{provider} est injoignable pour le moment. Vérifiez votre connexion à Internet, ou réessayez plus tard.",
     "cancelled": "la requête a été arrêtée",
+    "conversationOnly": "Ce modèle est plus gros que la mémoire de l'ordinateur : le pack Colibrì le fait tourner, et il ne répond qu'aux conversations. Choisissez un autre modèle pour cela.",
     "inference": {
       "loading": "le modèle est encore en cours de chargement",
       "modelNotFound": "le moteur de texte ne connaît pas ce modèle",
@@ -548,7 +549,8 @@
       "connect": "le moteur de texte est injoignable",
       "timeout": "le moteur de texte a mis trop de temps à répondre",
       "interrupted": "la réponse a été interrompue",
-      "malformed": "le moteur de texte a envoyé une réponse illisible"
+      "malformed": "le moteur de texte a envoyé une réponse illisible",
+      "busy": "le moteur de texte est occupé : réessayez dans un instant"
     }
   },
   "remote": {
@@ -609,6 +611,7 @@
     "unloaded": "le modèle a été déchargé pendant son chargement",
     "closed": "le moteur de texte s'arrête",
     "cpuFallback": "la carte graphique n'a pas pu faire tourner ce modèle : il tourne sur le processeur (plus lentement)",
+    "colibriFallback": "Colibrì n'a pas pu faire tourner ce modèle : le moteur intégré s'en charge (plus lentement)",
     "detail": {
       "portTaken": "un autre programme a répondu sur le port du moteur"
     },

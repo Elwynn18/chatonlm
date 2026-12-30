@@ -84,6 +84,16 @@ pub struct OpenOptions {
     /// `None` : réglage `keep_alive`.
     pub keep_alive: Option<KeepAlive>,
     pub cpu_only: bool,
+    /// L'appelant ne fait que converser (page de conversation, mode vocal,
+    /// Easy Link, bouton Load) : un modèle servi par Colibrì lui convient.
+    /// Faux (par défaut) : tout autre travail (Étude, Atelier, correction,
+    /// polissage de la dictée, synthèse d'une transcription, visite…) ;
+    /// l'ouverture d'un modèle que Colibrì sert, ou servirait, est alors
+    /// refusée AVANT tout chargement ([`LlmError::ConversationOnly`]) :
+    /// Colibrì n'a ni schéma JSON, ni `/tokenize`, ni `/infill` (contrat 119
+    /// § 3), et ces travaux ne doivent pas déloger les autres modèles pour
+    /// un moteur qui ne les sert pas.
+    pub conversation: bool,
 }
 
 /// Point d'appel prêt pour des requêtes : un modèle local tenu par le
@@ -359,6 +369,10 @@ impl Access {
         // (contexte imposé, plus grand) la lâche (relecture L5a, B1).
         let at_least = options.ctx.filter(|ctx| *ctx > 0).is_none();
         let engine = self.engine();
+        // Modèle que Colibrì sert (ou servirait) : conversation seulement.
+        if !options.conversation && engine.colibri_serves(&model.id, load).await {
+            return Err(LlmError::ConversationOnly);
+        }
         let ready = if at_least {
             engine.is_ready_at_least(&model.id, load).await
         } else {
@@ -381,6 +395,11 @@ impl Access {
             () = cancel.cancelled() => return Err(LlmError::Cancelled),
             lease = ensure => lease?,
         };
+        // Décidé par Colibrì entre-temps (pack tout juste installé) : le
+        // `Lease` est rendu, rien n'est envoyé.
+        if !options.conversation && lease.served_by == crate::engine::ServedBy::Colibri {
+            return Err(LlmError::ConversationOnly);
+        }
         Ok(Session {
             id: lease.model.clone(),
             endpoint: lease.endpoint.clone(),

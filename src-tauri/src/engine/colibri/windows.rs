@@ -35,3 +35,18 @@ pub fn symlink(_target: &str, _link: &Path) -> std::io::Result<()> {
 pub fn missing_library() -> Option<&'static str> {
     None
 }
+
+/// Demande son arrêt au serveur de Colibrì : sous Windows, aucun signal ne
+/// l'atteint proprement ; il surveille (toutes les 0,5 s) le fichier
+/// `<TEMP>\coli-serve-<port>.stop`, que l'app crée ici (`stop_file`, dans
+/// le dossier temporaire donné au serveur). `_pid` ne sert que sous Linux.
+/// Jamais exécuté pendant le développement.
+pub fn request_stop(_pid: u32, stop_file: &Path) {
+    if let Err(error) = std::fs::write(stop_file, b"") {
+        // i18n-ignore : journal.
+        crate::app_log!(
+            "chatonlm: cannot ask Colibrì to stop ({}): {error}",
+            stop_file.display()
+        );
+    }
+}

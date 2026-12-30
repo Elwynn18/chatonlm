@@ -57,3 +57,11 @@ pub fn missing_library() -> Option<&'static str> {
     }
     Some(LIBGOMP)
 }
+
+/// Demande son arrêt au serveur de Colibrì `pid` : SIGTERM au seul Python
+/// (il ferme alors l'entrée de son moteur et l'attend ; le moteur, son
+/// enfant, est dans le même groupe mais ne reçoit rien ici). `_stop_file`
+/// ne sert que sous Windows.
+pub fn request_stop(pid: u32, _stop_file: &Path) {
+    crate::process::ask_to_stop(pid);
+}

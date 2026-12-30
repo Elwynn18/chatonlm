@@ -38,6 +38,10 @@ pub enum LlmError {
     /// Arrêt demandé (ou modèle déchargé à la demande pendant la requête).
     #[error("{}", t!("llm.cancelled"))]
     Cancelled,
+    /// Modèle servi par Colibrì (plus gros que la mémoire), demandé pour
+    /// autre chose qu'une conversation : rien n'est chargé ni envoyé.
+    #[error("{}", t!("llm.conversationOnly"))]
+    ConversationOnly,
 }
 
 impl From<EngineError> for LlmError {
@@ -59,6 +63,7 @@ impl LlmError {
             LlmError::RemoteLimit { .. } => "remoteLimit",
             LlmError::RemoteUnreachable { .. } => "remoteUnreachable",
             LlmError::Cancelled => "cancelled",
+            LlmError::ConversationOnly => "conversationOnly",
         }
     }
 
@@ -87,7 +92,9 @@ impl LlmError {
                 InferenceError::ContextExceeded { .. } => ChatErrorKind::ContextFull,
                 InferenceError::ImageUnsupported
                 | InferenceError::Http { .. }
+                | InferenceError::Busy
                 | InferenceError::Malformed(_) => ChatErrorKind::Model,
+                InferenceError::ChatOnly(_) => ChatErrorKind::ConversationOnly,
                 InferenceError::Cancelled => return None,
             },
             LlmError::NotInstalled(_) => ChatErrorKind::ModelMissing,
@@ -97,6 +104,7 @@ impl LlmError {
             LlmError::RemoteKey { .. } => ChatErrorKind::RemoteKey,
             LlmError::RemoteLimit { .. } => ChatErrorKind::RemoteLimit,
             LlmError::RemoteUnreachable { .. } => ChatErrorKind::RemoteUnreachable,
+            LlmError::ConversationOnly => ChatErrorKind::ConversationOnly,
             LlmError::Cancelled => return None,
         })
     }
@@ -125,6 +133,8 @@ fn inference_message(error: &InferenceError) -> String {
         InferenceError::Cancelled => t!("llm.cancelled"),
         InferenceError::Interrupted(_) => t!("llm.inference.interrupted"),
         InferenceError::Malformed(_) => t!("llm.inference.malformed"),
+        InferenceError::ChatOnly(_) => t!("llm.conversationOnly"),
+        InferenceError::Busy => t!("llm.inference.busy"),
     }
 }
 

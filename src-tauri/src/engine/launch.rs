@@ -10,6 +10,10 @@
 //! [`super::cuda`]) : moteur du pack par `GGML_BACKEND_PATH`, cartes de CUDA
 //! seules (`--device`), Vulkan caché.
 //!
+//! La surveillance ([`supervise`] : sorties recopiées, fin attendue, arrêt)
+//! sert aussi au serveur du pack Colibrì (`colibri::run`), dont l'arrêt est
+//! demandé poliment puis attendu bien plus longtemps ([`Stop::Gentle`]).
+//!
 //! Chaque processus a sa tâche de surveillance : elle attend sa fin, ou la
 //! demande d'arrêt ([`Process::stop`], ou le dernier [`Process`] lâché),
 //! qu'elle fait par UN SIGTERM puis SIGKILL après un délai (deux SIGTERM font
@@ -45,7 +49,7 @@ pub(super) struct Exited {
     pub stopped: bool,
 }
 
-/// Un `llama-server` lancé. Le dernier lâché arrête le processus (en tâche de
+/// Un `llama-server` (ou un serveur de Colibrì, [`supervise`]) lancé. Le dernier lâché arrête le processus (en tâche de
 /// fond) : un lancement abandonné ne laisse rien derrière lui.
 pub(super) struct Process {
     #[cfg_attr(not(test), allow(dead_code, reason = "lu par les essais"))]
@@ -62,6 +66,13 @@ impl Process {
     /// Fin du processus, s'il est fini.
     pub fn exited(&self) -> Option<Exited> {
         self.exit.borrow().clone()
+    }
+
+    /// Attend la fin du processus, `limit` au plus (sonde du prêt : la mort
+    /// du processus interrompt l'attente entre deux sondages).
+    pub async fn exit_within(&self, limit: Duration) {
+        let mut exit = self.exit.clone();
+        let _ = tokio::time::timeout(limit, exit.wait_for(Option::is_some)).await;
     }
 
     /// Attend la fin du processus.
@@ -135,16 +146,64 @@ pub(super) async fn spawn(
     }
     let (command, file) =
         prepare(config, &bin, spec, args, launch.cuda.as_ref(), &key, &log).map_err(failed)?;
-    let mut child = spawn_with(launch.spawner, "chatonlm-llama", command)
+    let child = spawn_with(launch.spawner, "chatonlm-llama", command)
         .await
         .map_err(failed)?;
+    Ok(supervise(
+        child,
+        file,
+        log,
+        endpoint,
+        &config.timing,
+        launch.stopping.clone(),
+        Stop::Group,
+        on_exit,
+    ))
+}
+
+/// Façon d'arrêter un processus.
+pub(super) enum Stop {
+    /// `llama-server` : UN SIGTERM au groupe, puis SIGKILL après
+    /// [`super::Timing::stop_grace`] (Windows : le Job d'un coup).
+    Group,
+    /// Serveur de Colibrì : arrêt demandé poliment par `ask` (SIGTERM au
+    /// seul Python sous Linux, fichier d'arrêt sous Windows), attendu
+    /// `grace` (il ferme son moteur, qui est son enfant : jusqu'à 45 s),
+    /// puis mort de tout le groupe (ou du Job). Quand `hurry` devient vrai
+    /// (fin de l'app), l'attente est ramenée à `hurried`.
+    Gentle {
+        ask: Box<dyn FnOnce() + Send>,
+        grace: Duration,
+        hurry: watch::Receiver<bool>,
+        hurried: Duration,
+    },
+}
+
+/// Surveille `child` (déjà créé) : sorties recopiées dans `file` (le
+/// journal `log`), fin attendue, arrêt à la demande selon `stop`. `on_exit`
+/// est appelé une fois, à la fin du processus (morte ou arrêtée).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn supervise(
+    mut child: std::process::Child,
+    file: File,
+    log: PathBuf,
+    endpoint: Endpoint,
+    timing: &super::Timing,
+    stopping: Stopping,
+    stop: Stop,
+    on_exit: impl FnOnce(&Exited) + Send + 'static,
+) -> Arc<Process> {
     let pid = child.id();
     let relays = relay_output(&mut child, file, &log);
     let mut exited = watch_exit(child);
     let (exit_tx, exit_rx) = watch::channel(None);
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
-    let timing = config.timing.clone();
-    let stopping = launch.stopping.clone();
+    let timing = timing.clone();
+    let stop_limit = match &stop {
+        Stop::Group => timing.stop_grace,
+        Stop::Gentle { grace, .. } => *grace,
+    } + timing.kill_wait
+        + Duration::from_secs(1);
     crate::process::spawn_task(async move {
         // Fin d'elle-même, ou arrêt demandé (ou plus personne pour le
         // processus : `Process` lâché).
@@ -163,7 +222,28 @@ pub(super) async fn spawn(
             },
             None => {
                 let _stopping = stopping.begin();
-                terminate(pid, &mut exited, timing.stop_grace, timing.kill_wait).await;
+                match stop {
+                    Stop::Group => {
+                        terminate(pid, &mut exited, timing.stop_grace, timing.kill_wait).await;
+                    }
+                    Stop::Gentle {
+                        ask,
+                        grace,
+                        hurry,
+                        hurried,
+                    } => {
+                        gentle(
+                            pid,
+                            &mut exited,
+                            ask,
+                            grace,
+                            hurry,
+                            hurried,
+                            timing.kill_wait,
+                        )
+                        .await;
+                    }
+                }
                 Exited {
                     facts: ExitFacts::default(),
                     text: describe_exit(None),
@@ -182,14 +262,63 @@ pub(super) async fn spawn(
         exit_tx.send_replace(Some(end.clone()));
         on_exit(&end);
     });
-    Ok(Arc::new(Process {
+    Arc::new(Process {
         pid,
         endpoint,
         log,
         exit: exit_rx,
         stop: parking_lot::Mutex::new(Some(stop_tx)),
-        stop_limit: config.timing.stop_grace + config.timing.kill_wait + Duration::from_secs(1),
-    }))
+        stop_limit,
+    })
+}
+
+/// Arrêt poli ([`Stop::Gentle`]) : `ask`, attente de `grace` (ramenée à
+/// `hurried` dès que `hurry` est vrai), puis tout le groupe du processus
+/// (ou son Job) est tué : le moteur de Colibrì, enfant du Python, ne reste
+/// jamais orphelin.
+async fn gentle(
+    pid: u32,
+    exited: &mut oneshot::Receiver<Option<std::process::ExitStatus>>,
+    ask: Box<dyn FnOnce() + Send>,
+    grace: Duration,
+    mut hurry: watch::Receiver<bool>,
+    hurried: Duration,
+    kill_wait: Duration,
+) {
+    // Déjà fini (et récolté) : son numéro a pu être repris, rien n'est
+    // demandé.
+    if !matches!(exited.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+        return;
+    }
+    ask();
+    let started = tokio::time::Instant::now();
+    let mut deadline = started + grace;
+    let mut hurrying = false;
+    loop {
+        if !hurrying && *hurry.borrow() {
+            hurrying = true;
+            deadline = deadline.min(tokio::time::Instant::now() + hurried);
+        }
+        tokio::select! {
+            biased;
+            _ = &mut *exited => return,
+            () = tokio::time::sleep_until(deadline) => break,
+            changed = hurry.changed(), if !hurrying => {
+                if changed.is_err() {
+                    // Plus personne pour presser : l'attente garde son délai.
+                    hurrying = true;
+                }
+            }
+        }
+    }
+    // i18n-ignore : journal.
+    crate::app_log!(
+        "chatonlm: the child process {pid} didn't stop when asked ({} s); killing its group",
+        started.elapsed().as_secs()
+    );
+    // SIGTERM puis SIGKILL au groupe sans attendre entre les deux (Windows :
+    // le Job d'un coup).
+    terminate(pid, exited, Duration::ZERO, kill_wait).await;
 }
 
 /// Attente des dernières lignes du journal après la fin du processus.
@@ -329,6 +458,9 @@ pub(super) enum NotReady {
     /// Un autre programme répond sur le port (clé refusée, autre modèle ou
     /// autre contexte).
     NotOurs,
+    /// Colibrì seulement : `/health` répond 503, son moteur est mort et le
+    /// serveur le relance sans fin.
+    EngineDown,
 }
 
 /// Attend que le serveur soit prêt : `/health` 200 (503 pendant le

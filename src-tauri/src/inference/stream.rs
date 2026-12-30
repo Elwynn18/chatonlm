@@ -55,6 +55,8 @@ pub(super) struct Assembler {
     timings: Option<Timings>,
     /// Taille des noms, `id` et arguments reçus des appels (bornée).
     call_bytes: usize,
+    /// Langue du serveur (erreurs dans le flux, fin stricte).
+    dialect: super::Dialect,
 }
 
 impl Assembler {
@@ -65,7 +67,7 @@ impl Assembler {
                 .as_u64()
                 .and_then(|code| u16::try_from(code).ok())
                 .unwrap_or(500);
-            return Err(InferenceError::from_response(status, chunk));
+            return Err(InferenceError::from_reply(self.dialect, status, chunk));
         }
         if let Some(usage) = Usage::parse(&chunk["usage"]) {
             self.usage = Some(usage);
@@ -211,6 +213,15 @@ impl Reader {
             .pending
             .iter()
             .any(|item| matches!(item, Ok(Event::Done { .. }) | Err(_)));
+        // Colibrì : après le début du texte, une erreur ferme simplement le
+        // flux ; seul `[DONE]` dit que la réponse est entière, même si une
+        // raison de fin est déjà passée (contrat 119 § 3).
+        if !closed && self.assembler.dialect == super::Dialect::Colibri {
+            self.pending.push_back(Err(InferenceError::Interrupted(
+                "the stream ended without [DONE]".into(),
+            )));
+            return;
+        }
         if !closed {
             // Raison de fin reçue, corps fini sans `[DONE]` : réponse entière.
             match self.assembler.done() {
@@ -276,6 +287,9 @@ pub async fn chat_stream(
     request: &ChatRequest,
     cancel: CancellationToken,
 ) -> Result<ChatStream, InferenceError> {
+    if let Some(refused) = super::dialect::refusal(endpoint.dialect, request) {
+        return Err(refused);
+    }
     let send = endpoint
         .post("/v1/chat/completions")
         .header(reqwest::header::ACCEPT, "text/event-stream")
@@ -298,7 +312,11 @@ pub async fn chat_stream(
     let status = response.status();
     if !status.is_success() {
         let body = super::read_json(response, &cancel).await?;
-        return Err(InferenceError::from_response(status.as_u16(), &body));
+        return Err(InferenceError::from_reply(
+            endpoint.dialect,
+            status.as_u16(),
+            &body,
+        ));
     }
     let event_stream = response
         .headers()
@@ -313,7 +331,10 @@ pub async fn chat_stream(
     let reader = Reader {
         response: Some(response),
         parser: SseParser::new(MAX_EVENT),
-        assembler: Assembler::default(),
+        assembler: Assembler {
+            dialect: endpoint.dialect,
+            ..Assembler::default()
+        },
         pending: VecDeque::new(),
         cancel,
         idle: endpoint.idle_timeout,

@@ -175,18 +175,46 @@ pub async fn colibri_cancel(colibri: State<'_, Colibri>) -> AppResult<()> {
     Ok(())
 }
 
-/// Réglage « Utiliser Colibrì ».
+/// Réglage « Utiliser Colibrì ». Coupé : le pack n'est plus donné à un
+/// lancement (`Pack::runtime`), PUIS le modèle que Colibrì sert est
+/// déchargé (attendu fini) : la demande suivante le relance par
+/// `llama-server`. Remis : les échecs de Colibrì de la session sont
+/// oubliés.
 #[tauri::command]
-pub async fn colibri_set_enabled(colibri: State<'_, Colibri>, enabled: bool) -> AppResult<()> {
-    colibri.set_enabled(enabled)
+pub async fn colibri_set_enabled(
+    engine: State<'_, Engine>,
+    colibri: State<'_, Colibri>,
+    enabled: bool,
+) -> AppResult<()> {
+    colibri.set_enabled(enabled)?;
+    if enabled {
+        engine.colibri_reset();
+    } else {
+        engine.unload_colibri().await;
+    }
+    Ok(())
 }
 
-/// Retire le pack Colibrì. Rien ne le lance encore (lots suivants) : pas de
-/// moteur à geler ici ; le pack n'est plus donné à un lancement dès le
-/// début du retrait (`Pack::runtime`).
+/// Retire le pack Colibrì. Dans l'ordre : le pack n'est plus donné à un
+/// lancement (`Pack::runtime` vide dès le début du retrait), le modèle que
+/// Colibrì sert est déchargé et son processus attendu fini (sous Windows,
+/// ses fichiers sont alors libres), puis tout `<données>/engine/colibri`
+/// est effacé : le pack, mais aussi le dossier d'exécution (`run/`) et les
+/// modèles importés (`models/`), qui se refont. Les modèles de
+/// `llama-server` ne sont pas touchés (au contraire de `cuda_remove`, qui
+/// gèle tout le moteur : ses bibliothèques sont chargées par chaque
+/// processus). Un lancement par Colibrì commencé juste avant échoue ou se
+/// replie sur `llama-server`.
 #[tauri::command]
-pub async fn colibri_remove(colibri: State<'_, Colibri>) -> AppResult<()> {
-    colibri.remove().await
+pub async fn colibri_remove(
+    engine: State<'_, Engine>,
+    colibri: State<'_, Colibri>,
+) -> AppResult<()> {
+    colibri.pack().set_removing(true);
+    engine.unload_colibri().await;
+    let removed = colibri.remove().await;
+    engine.colibri_reset();
+    removed
 }
 
 /// Ouvre le dossier des journaux du moteur (`<données>/logs`).

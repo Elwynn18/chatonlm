@@ -64,6 +64,9 @@ pub fn best_loaded(
     let mut candidates: Vec<(&RunningModel, &LocalModel)> = running
         .iter()
         .filter(|model| model.state == ModelState::Ready)
+        // Un modèle servi par Colibrì ne sert que la conversation : jamais
+        // retenu pour la correction ni l'Étude (contrat 119 § 3).
+        .filter(|model| model.served_by == crate::engine::ServedBy::LlamaCpp)
         .filter_map(|model| {
             let local = installed
                 .iter()
@@ -365,6 +368,7 @@ mod tests {
             notice: None,
             cpu_only: false,
             params_label: params.map(str::to_owned),
+            served_by: crate::engine::ServedBy::LlamaCpp,
         }
     }
 

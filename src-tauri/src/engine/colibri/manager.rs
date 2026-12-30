@@ -286,9 +286,7 @@ impl Colibri {
         self.0.queue.get().expect("file créée par Colibri::new")
     }
 
-    /// Pack sur le disque (lots suivants : [`Pack::runtime`] ; aucun
-    /// appelant dans ce lot).
-    #[allow(dead_code)]
+    /// Pack sur le disque (celui du moteur de texte).
     pub fn pack(&self) -> &Pack {
         &self.0.pack
     }

@@ -44,7 +44,12 @@ pub const CONTINUED_LINE: &str =
 /// (`/` et `:` des identifiants, `@` des modèles repris d'Ollama : un nom de
 /// fichier valable sous Linux et Windows).
 pub fn file_name(model: &str) -> String {
-    let name: String = model
+    format!("llama-{}.log", sanitized(model))
+}
+
+/// Identifiant d'un modèle en nom de fichier (voir [`file_name`]).
+pub fn sanitized(model: &str) -> String {
+    model
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
@@ -53,8 +58,7 @@ pub fn file_name(model: &str) -> String {
                 '_'
             }
         })
-        .collect();
-    format!("llama-{name}.log")
+        .collect()
 }
 
 /// Nouveau fichier d'un journal plein (l'ancien mis de côté) ; `Err` : il

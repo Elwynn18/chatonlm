@@ -309,6 +309,10 @@ pub enum ChatErrorKind {
     ContextFull,
     /// Erreur de ChatonLM (base de données...).
     Internal,
+    /// Modèle servi par le pack Colibrì (plus gros que la mémoire) : il ne
+    /// sert que la conversation, sans image ni réponse structurée (propre à
+    /// ChatonLM).
+    ConversationOnly,
 }
 
 /// Fin d'un envoi pour une erreur du moteur ou d'un fournisseur : son code
@@ -1011,7 +1015,15 @@ async fn compact_now(
     let linked = call::linked(cancel);
     let session = match server
         .access
-        .open(model, OpenOptions::default(), linked.token(), &|| {})
+        .open(
+            model,
+            OpenOptions {
+                conversation: true,
+                ..OpenOptions::default()
+            },
+            linked.token(),
+            &|| {},
+        )
         .await
     {
         Ok(session) => session,
@@ -1817,7 +1829,15 @@ impl<E: Fn(ChatEvent) + Sync> Conversation<'_, E> {
         let linked = call::linked(cancel);
         let opened = server
             .access
-            .open(model, OpenOptions::default(), linked.token(), &on_loading)
+            .open(
+                model,
+                OpenOptions {
+                    conversation: true,
+                    ..OpenOptions::default()
+                },
+                linked.token(),
+                &on_loading,
+            )
             .await;
         if matches!(opened, Err(LlmError::Cancelled)) {
             return Err(Outcome::Cancelled);

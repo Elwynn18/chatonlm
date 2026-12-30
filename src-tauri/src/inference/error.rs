@@ -49,6 +49,13 @@ pub enum InferenceError {
     /// Réponse illisible ou trop grande.
     #[error("malformed reply: {0}")]
     Malformed(String),
+    /// Serveur qui ne sert que la conversation (Colibrì) : la requête
+    /// (schéma JSON, `/infill`, `/tokenize`, `/props`) n'est pas envoyée.
+    #[error("this server only answers conversations: {0}")]
+    ChatOnly(&'static str),
+    /// 429 de Colibrì : file d'attente du serveur pleine.
+    #[error("the server is busy")]
+    Busy,
 }
 
 impl InferenceError {
@@ -66,6 +73,43 @@ impl InferenceError {
             InferenceError::Cancelled => "cancelled",
             InferenceError::Interrupted(_) => "interrupted",
             InferenceError::Malformed(_) => "malformed",
+            InferenceError::ChatOnly(_) => "chatOnly",
+            InferenceError::Busy => "busy",
+        }
+    }
+
+    /// Erreur d'une réponse d'un serveur de cette langue.
+    pub fn from_reply(dialect: super::Dialect, status: u16, body: &Value) -> InferenceError {
+        match dialect {
+            super::Dialect::Colibri => Self::from_colibri(status, body),
+            _ => Self::from_response(status, body),
+        }
+    }
+
+    /// Erreur d'une réponse de Colibrì 2.5.0, de corps
+    /// `{"error": {"message", "type", "param", "code"}}` (`code` : un texte) :
+    /// `context_length_exceeded` (400, avant le flux) → contexte dépassé ;
+    /// 429 (file pleine, `Retry-After`) → occupé ; 401 → clé refusée ; une
+    /// image sans tour de vision (400, `param` nommant l'image) reste une
+    /// erreur HTTP : l'app ne lui en envoie pas (`chat_stream`). Le reste,
+    /// 503 compris (moteur mort que le serveur relance : jamais « en cours
+    /// de chargement » pour l'app), garde son code et son texte.
+    pub fn from_colibri(status: u16, body: &Value) -> InferenceError {
+        let error = &body["error"];
+        let message = error["message"]
+            .as_str()
+            .or(error.as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let code = error["code"].as_str().unwrap_or_default();
+        match status {
+            401 => InferenceError::Unauthorized,
+            429 => InferenceError::Busy,
+            400 if code == "context_length_exceeded" => InferenceError::ContextExceeded {
+                n_prompt_tokens: None,
+                n_ctx: None,
+            },
+            _ => InferenceError::Http { status, message },
         }
     }
 
@@ -212,6 +256,62 @@ mod tests {
         ));
     }
 
+    /// Corps au format de Colibrì 2.5.0 (`openai_server.py`, `APIError`).
+    #[test]
+    fn the_errors_of_colibri_get_their_variant() {
+        let context = json!({ "error": { "message": "This model's maximum context length is 4096 tokens.",
+            "type": "invalid_request_error", "param": "messages", "code": "context_length_exceeded" } });
+        assert_eq!(
+            InferenceError::from_colibri(400, &context),
+            InferenceError::ContextExceeded {
+                n_prompt_tokens: None,
+                n_ctx: None
+            }
+        );
+        // Le même corps lu comme celui de llama-server n'est pas reconnu :
+        // c'est bien la langue du serveur qui décide.
+        assert!(matches!(
+            InferenceError::from_response(400, &context),
+            InferenceError::Http { status: 400, .. }
+        ));
+        assert_eq!(
+            InferenceError::from_reply(crate::inference::Dialect::Colibri, 400, &context),
+            InferenceError::from_colibri(400, &context)
+        );
+        let busy = json!({ "error": { "message": "The request queue is full.", "type": "rate_limit_error",
+            "param": null, "code": "queue_full" } });
+        assert_eq!(
+            InferenceError::from_colibri(429, &busy),
+            InferenceError::Busy
+        );
+        // Chez un autre serveur, 429 reste une erreur HTTP (limite d'un
+        // fournisseur distant, classée ailleurs).
+        assert!(matches!(
+            InferenceError::from_reply(crate::inference::Dialect::OpenAi, 429, &busy),
+            InferenceError::Http { status: 429, .. }
+        ));
+        let key = json!({ "error": { "message": "Invalid or missing API key.", "type": "authentication_error",
+            "param": null, "code": "invalid_api_key" } });
+        assert_eq!(
+            InferenceError::from_colibri(401, &key),
+            InferenceError::Unauthorized
+        );
+        // 503 : moteur mort, jamais « chargement ».
+        assert_eq!(
+            InferenceError::from_colibri(503, &json!({ "status": "restarting" })),
+            InferenceError::Http {
+                status: 503,
+                message: String::new()
+            }
+        );
+        let penalty = json!({ "error": { "message": "`presence_penalty` is not supported.", "type": "invalid_request_error",
+            "param": "presence_penalty", "code": "unsupported_parameter" } });
+        assert!(matches!(
+            InferenceError::from_colibri(400, &penalty),
+            InferenceError::Http { status: 400, .. }
+        ));
+    }
+
     #[test]
     fn every_variant_has_its_own_code() {
         let all = [
@@ -234,6 +334,8 @@ mod tests {
             InferenceError::Cancelled,
             InferenceError::Interrupted(String::new()),
             InferenceError::Malformed(String::new()),
+            InferenceError::ChatOnly(""),
+            InferenceError::Busy,
         ];
         let codes: std::collections::BTreeSet<_> = all.iter().map(InferenceError::code).collect();
         assert_eq!(codes.len(), all.len());

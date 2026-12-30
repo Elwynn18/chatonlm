@@ -11,7 +11,7 @@ use super::types::{
     ChatRequest, ChatResponse, FinishReason, Health, InfillRequest, InfillResponse, InfillStop,
     Props, Timings, ToolCall, Usage,
 };
-use super::{Endpoint, InferenceError, MAX_BODY, read_bytes, read_json};
+use super::{Dialect, Endpoint, InferenceError, MAX_BODY, read_bytes, read_json};
 
 /// Délai de `/health` (sonde répétée par le moteur pendant le chargement).
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 3 } else { 2 });
@@ -28,6 +28,16 @@ async fn send(
     timeout: Option<Duration>,
     cancel: &CancellationToken,
 ) -> Result<Value, InferenceError> {
+    send_as(Dialect::LlamaServer, request, timeout, cancel).await
+}
+
+/// [`send`] vers un serveur de cette langue (ses erreurs à sa façon).
+async fn send_as(
+    dialect: Dialect,
+    request: reqwest::RequestBuilder,
+    timeout: Option<Duration>,
+    cancel: &CancellationToken,
+) -> Result<Value, InferenceError> {
     let request = match timeout {
         Some(timeout) => request.timeout(timeout),
         None => request,
@@ -40,7 +50,7 @@ async fn send(
     let status = response.status();
     if !status.is_success() {
         let body = read_json(response, cancel).await?;
-        return Err(InferenceError::from_response(status.as_u16(), &body));
+        return Err(InferenceError::from_reply(dialect, status.as_u16(), &body));
     }
     let bytes = read_bytes(response, MAX_BODY, cancel).await?;
     serde_json::from_slice(&bytes)
@@ -53,7 +63,11 @@ pub async fn chat_once(
     request: &ChatRequest,
     cancel: CancellationToken,
 ) -> Result<ChatResponse, InferenceError> {
-    let body = send(
+    if let Some(refused) = super::dialect::refusal(endpoint.dialect, request) {
+        return Err(refused);
+    }
+    let body = send_as(
+        endpoint.dialect,
         endpoint
             .post("/v1/chat/completions")
             .json(&request.body_for(endpoint.dialect, false)),
@@ -105,6 +119,7 @@ pub async fn infill(
     request: &InfillRequest,
     cancel: CancellationToken,
 ) -> Result<InfillResponse, InferenceError> {
+    chat_only(endpoint, "/infill")?;
     let body = send(
         endpoint.post("/infill").json(&request.body()),
         None,
@@ -165,8 +180,86 @@ pub async fn health(endpoint: &Endpoint) -> Health {
     }
 }
 
+/// Point d'accès propre à llama-server : jamais demandé à un serveur qui
+/// ne sert que la conversation (Colibrì ne l'a pas).
+fn chat_only(endpoint: &Endpoint, path: &'static str) -> Result<(), InferenceError> {
+    match endpoint.dialect {
+        Dialect::Colibri => Err(InferenceError::ChatOnly(path)),
+        _ => Ok(()),
+    }
+}
+
+/// État d'un serveur de Colibrì (`/health`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ColibriHealth {
+    /// Prêt, et c'est le nôtre : famille annoncée (`arch`).
+    Ready { arch: String },
+    /// Pas de réponse : le port est lié avant le chargement du modèle, mais
+    /// le serveur ne répond qu'après (connexion acceptée, lecture sans fin).
+    Loading,
+    /// 503 : le moteur est mort, le serveur le relance sans fin.
+    EngineDown,
+    /// Un autre programme répond sur ce port.
+    NotOurs,
+}
+
+/// État du serveur de Colibrì lancé par l'app (2.5.0, `openai_server.py`).
+/// `/health` y est PUBLIC : sans clé, un serveur prêt répond exactement
+/// `{"status":"ok"}` ; avec la bonne clé, il ajoute ses détails (`arch`, la
+/// famille qui répond, `scheduler`…). La clé seule ne prouve donc rien sur
+/// une réponse 200 : n'importe quel serveur sans clé répondrait de même. La
+/// preuve retenue que c'est NOTRE serveur tient en deux demandes :
+/// 1. avec notre clé : 200, `status` = `ok` et `arch` présent ;
+/// 2. sans clé : 200 et exactement `{"status":"ok"}`, sans détail.
+///
+/// Un serveur qui montre ses détails avec notre clé et les cache sans elle
+/// a une clé, et c'est la nôtre (32 octets aléatoires, jamais sortis de
+/// l'app). Lecture courte ([`HEALTH_TIMEOUT`]) ; aucun en-tête `Origin`.
+pub async fn health_colibri(endpoint: &Endpoint) -> ColibriHealth {
+    let with_key = endpoint.get("/health").timeout(HEALTH_TIMEOUT).send();
+    let (status, body) = match health_reply(with_key.await).await {
+        Some(reply) => reply,
+        None => return ColibriHealth::Loading,
+    };
+    if status == 503 {
+        return ColibriHealth::EngineDown;
+    }
+    let arch = body["arch"].as_str().filter(|arch| !arch.is_empty());
+    let (200, Some("ok"), Some(arch)) = (status, body["status"].as_str(), arch) else {
+        return ColibriHealth::NotOurs;
+    };
+    let without_key = endpoint
+        .client
+        .get(endpoint.url("/health"))
+        .timeout(HEALTH_TIMEOUT)
+        .send();
+    match health_reply(without_key.await).await {
+        Some((200, public)) if public == json!({ "status": "ok" }) => ColibriHealth::Ready {
+            arch: arch.to_owned(),
+        },
+        // Mort entre les deux demandes : vu au tour suivant.
+        Some((503, _)) => ColibriHealth::EngineDown,
+        None => ColibriHealth::Loading,
+        Some(_) => ColibriHealth::NotOurs,
+    }
+}
+
+/// Code et corps JSON d'une réponse de `/health` ; `None` sans réponse
+/// lisible à temps.
+async fn health_reply(sent: Result<reqwest::Response, reqwest::Error>) -> Option<(u16, Value)> {
+    let response = sent.ok()?;
+    let status = response.status().as_u16();
+    let never = CancellationToken::new();
+    let bytes = read_bytes(response, MAX_HEALTH_BODY, &never).await.ok()?;
+    Some((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
+}
+
 /// Propriétés du serveur et du modèle chargé (`/props`).
 pub async fn props(endpoint: &Endpoint) -> Result<Props, InferenceError> {
+    chat_only(endpoint, "/props")?;
     let never = CancellationToken::new();
     let body = send(endpoint.get("/props"), Some(INFO_TIMEOUT), &never).await?;
     Props::parse(&body)
@@ -181,6 +274,7 @@ pub async fn props(endpoint: &Endpoint) -> Result<Props, InferenceError> {
 /// L'appelant consulte d'abord [`props`] (`is_sleeping`) s'il ne veut pas le
 /// réveiller.
 pub async fn tokenize(endpoint: &Endpoint, text: &str) -> Result<Vec<u32>, InferenceError> {
+    chat_only(endpoint, "/tokenize")?;
     let never = CancellationToken::new();
     let request = endpoint.post("/tokenize").json(&json!({ "content": text }));
     let body = send(request, Some(INFO_TIMEOUT), &never).await?;

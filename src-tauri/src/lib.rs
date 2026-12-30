@@ -250,10 +250,11 @@ pub fn run() {
             ));
             // Pack Colibrì facultatif (modèles plus gros que la mémoire) :
             // état vers la page à chaque changement (événement
-            // `engine-colibri`). Rien ne le lance encore.
+            // `engine-colibri`). Le même pack que celui du moteur de texte,
+            // qui lance son serveur pour ces modèles.
             let handle = app.handle().clone();
             app.manage(engine::colibri::Colibri::new(
-                engine::colibri::Pack::new(data_dir.join("engine").join("colibri")),
+                text_engine.colibri().clone(),
                 move |status| {
                     let _ = handle.emit(engine::colibri::STATUS_EVENT, status);
                 },

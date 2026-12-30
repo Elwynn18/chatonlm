@@ -39,6 +39,21 @@
 //! - Chaque changement (chargement, prêt, requête finie, déchargement, mort)
 //!   est annoncé par [`Engine::on_change`] (événement [`MODELS_EVENT`] de la
 //!   page).
+//! - Pack Colibrì ([`colibri`], facultatif, contrat 119) : un modèle d'une
+//!   architecture qu'il sert et plus gros que la mémoire est servi par le
+//!   serveur de Colibrì au lieu de `llama-server`. La décision est prise au
+//!   LANCEMENT (`Inner::route`, règle pure [`colibri::route::decide`]), sous
+//!   le verrou des lancements ; le modèle reste un modèle de ce moteur comme
+//!   les autres ([`RunningModel::served_by`], `Lease`, minuteur, `unload`,
+//!   `freeze`, `shutdown`), avec 30 minutes de garde par défaut. EXCLUSION :
+//!   Colibrì remplit la carte, donc jamais en même temps qu'un modèle de
+//!   `llama-server` : avant de lancer l'un, les modèles de l'autre sont
+//!   attendus libres puis arrêtés (`Inner::evict`), et les autres calculs
+//!   rendent la carte. Repli : la carte échoue → un essai sur le processeur
+//!   (`--gpu none`) ; Colibrì échoue encore → `llama-server` pour ce modèle
+//!   jusqu'à la fin de la session (raison gardée :
+//!   [`Engine::colibri_failures`]). Un modèle servi par Colibrì ne sert que
+//!   la conversation ([`Engine::colibri_serves`], `llm::OpenOptions`).
 
 pub mod auto;
 pub mod binary;
@@ -48,7 +63,7 @@ pub mod journal;
 mod launch;
 pub mod options;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -137,6 +152,36 @@ pub struct RunningModel {
     pub cpu_only: bool,
     /// Taille annoncée (« 0.6B »).
     pub params_label: Option<String>,
+    /// Moteur qui sert le modèle. Pas encore montré à la page (ni sérialisé
+    /// ni dans le type TypeScript : l'interface de Colibrì est le lot
+    /// suivant, qui l'exposera).
+    #[serde(skip)]
+    #[ts(skip)]
+    pub served_by: ServedBy,
+}
+
+/// Moteur qui sert un modèle chargé.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ServedBy {
+    /// `llama-server` (llama.cpp), livré avec l'app.
+    #[default]
+    LlamaCpp,
+    /// Serveur du pack Colibrì : conversation seulement.
+    Colibri,
+}
+
+/// Échec de Colibrì pour un modèle pendant cette session : le modèle est
+/// servi par `llama-server` depuis (écran du moteur, journal).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColibriFailure {
+    /// Identifiant du modèle.
+    pub model: String,
+    /// Code stable : `importIo`, `importLaunch`, `importFailed`,
+    /// `importTimeout`, `importIncomplete`, `launch`, `died`, `engineDown`,
+    /// `notOurs`.
+    pub code: &'static str,
+    /// Détail technique (dernières lignes du journal de Colibrì…).
+    pub detail: String,
 }
 
 /// Échec du moteur ; messages dans la langue du moment, [`EngineError::code`]
@@ -239,6 +284,8 @@ pub struct Config {
     pub force_cpu: bool,
     /// Pack CUDA (`<données>/engine/cuda`).
     pub cuda: cuda::Runtime,
+    /// Pack Colibrì (`<données>/engine/colibri`) et son lancement.
+    pub colibri: colibri::run::Settings,
 }
 
 impl Config {
@@ -255,6 +302,7 @@ impl Config {
             max_loaded: MAX_LOADED,
             force_cpu: options::forced_cpu(),
             cuda: cuda::Runtime::new(data_dir.join("engine").join("cuda")),
+            colibri: colibri::run::Settings::new(data_dir),
         }
     }
 }
@@ -365,6 +413,9 @@ pub struct Lease {
     pub model: String,
     /// Sur le processeur après l'échec de la carte.
     pub cpu_fallback: bool,
+    /// Moteur qui sert ce modèle (l'adresse porte sa langue :
+    /// `Endpoint::dialect`).
+    pub served_by: ServedBy,
     /// Posé quand ce processus est arrêté à la demande ([`Engine::unload`],
     /// [`Engine::unload_all`], [`Engine::shutdown`]).
     unloaded: Arc<AtomicBool>,
@@ -428,6 +479,9 @@ struct Inner {
     /// Crochet posé par l'app : avant un modèle qui ne tient pas sur la
     /// carte, les autres calculs inactifs (images, Whisper) rendent la VRAM.
     release_others: parking_lot::Mutex<Option<ReleaseOthers>>,
+    /// Un serveur de Colibrì a été lancé : son arrêt peut durer bien plus
+    /// que celui de `llama-server` ([`Inner::settle_limit`]).
+    colibri_seen: AtomicBool,
     /// Soi-même, pour les tâches et les `Lease`.
     this: Weak<Inner>,
     #[cfg(test)]
@@ -460,6 +514,13 @@ struct State {
     gpu_failed: HashMap<String, GpuFailure>,
     /// Modèles en cours d'effacement : aucun lancement.
     deleting: Vec<String>,
+    /// Modèles pour lesquels Colibrì a échoué pendant cette session, et
+    /// pourquoi : servis par `llama-server` depuis ([`Engine::colibri_reset`]
+    /// les oublie).
+    colibri_failed: HashMap<String, ColibriFailure>,
+    /// Modèles que Colibrì n'a pas pu lancer sur la carte : lancés tout de
+    /// suite sur le processeur (`--gpu none`) pour la session.
+    colibri_gpu_failed: HashSet<String>,
 }
 
 /// Échec d'un modèle sur la carte graphique.
@@ -526,6 +587,10 @@ struct Instance {
     estimate: u64,
     memory: journal::Memory,
     cpu_fallback: bool,
+    /// Moteur qui le sert (décidé au lancement ; `llama-server` avant).
+    served: ServedBy,
+    /// Servi par `llama-server` parce que Colibrì a échoué (repli).
+    colibri_fallback: bool,
     outcome: watch::Sender<Outcome>,
     /// Vrai pendant qu'un processus est créé mais pas encore noté
     /// (`process` encore vide) : un arrêt l'attend.
@@ -567,9 +632,18 @@ impl Instance {
             gpu_layers: self.memory.gpu_layers,
             total_layers: self.memory.total_layers,
             cpu_fallback: self.cpu_fallback,
-            notice: self.cpu_fallback.then(|| t!("engine.cpuFallback")),
-            cpu_only: self.spec.cpu,
+            notice: if self.cpu_fallback {
+                Some(t!("engine.cpuFallback"))
+            } else if self.colibri_fallback {
+                Some(t!("engine.colibriFallback"))
+            } else {
+                None
+            },
+            // Colibrì replié sur le processeur garde le `Spec` demandé
+            // (`cpu` faux) : le repli est porté par `cpu_fallback`.
+            cpu_only: self.spec.cpu || (self.served == ServedBy::Colibri && self.cpu_fallback),
             params_label: self.params_label.clone(),
+            served_by: self.served,
         }
     }
 
@@ -689,6 +763,7 @@ impl Engine {
                 frozen: watch::channel(0).0,
                 vram_total: parking_lot::Mutex::new(None),
                 release_others: parking_lot::Mutex::new(None),
+                colibri_seen: AtomicBool::new(false),
                 this: this.clone(),
                 #[cfg(test)]
                 hooks: parking_lot::Mutex::new(Hooks::default()),
@@ -887,9 +962,11 @@ impl Engine {
     /// déchargé (aucun processus n'y écrit). Sans cela, ils restaient sous
     /// `<données>/logs`, jusqu'à 32 Mio par modèle essayé (relecture L5a, M3).
     pub fn remove_logs(&self, id: &str) {
-        let log = self.inner.config.logs.join(journal::file_name(id));
-        let _ = std::fs::remove_file(&log);
-        let _ = std::fs::remove_file(log.with_extension("log.1"));
+        for name in [journal::file_name(id), colibri::run::log_name(id)] {
+            let log = self.inner.config.logs.join(name);
+            let _ = std::fs::remove_file(&log);
+            let _ = std::fs::remove_file(log.with_extension("log.1"));
+        }
     }
 
     /// Gèle le moteur et arrête tous les modèles (attendus finis), pour un
@@ -1018,6 +1095,90 @@ impl Engine {
         &self.inner.config.cuda
     }
 
+    /// Pack Colibrì du moteur (écran du moteur, état Tauri
+    /// [`colibri::Colibri`]).
+    pub fn colibri(&self) -> &colibri::Pack {
+        &self.inner.config.colibri.pack
+    }
+
+    /// Le modèle `id` est servi par Colibrì, ou le serait s'il était lancé
+    /// maintenant avec ces options : il ne sert alors que la conversation
+    /// (contrat 119 § 3). Chargé (ou en cours de chargement) : le moteur qui
+    /// le sert ; sinon la décision du lancement ([`Inner::route`]), sans
+    /// rien lancer. Modèle inconnu : faux.
+    pub async fn colibri_serves(&self, id: &str, options: LoadOptions) -> bool {
+        let inner = &self.inner;
+        // Sans pack utilisable : jamais (réponse immédiate, cas courant).
+        if inner.config.colibri.runtime().is_none() {
+            return inner.state.lock().instances.iter().any(|instance| {
+                same_model(&instance.id, id) && instance.served == ServedBy::Colibri
+            });
+        }
+        let Ok(Some(model)) = inner.models.local(id).await else {
+            return false;
+        };
+        let running = inner
+            .state
+            .lock()
+            .instances
+            .iter()
+            .find(|instance| same_model(&instance.id, &model.id))
+            .map(|instance| (instance.served, instance.process.is_some()));
+        match running {
+            // Lancé : le moteur est décidé.
+            Some((served, true)) => return served == ServedBy::Colibri,
+            Some((ServedBy::Colibri, false)) => return true,
+            _ => {}
+        }
+        let vram_total = match options.ctx.filter(|ctx| *ctx > 0) {
+            Some(_) => 0,
+            None => inner.vram_total().await,
+        };
+        let ctx = options::context_for(
+            options.ctx,
+            vram_total,
+            model.context_max,
+            model.capabilities.vision,
+        );
+        let cpu = inner.wants_cpu(options);
+        inner.route(&model, ctx, cpu).await.colibri().is_some()
+    }
+
+    /// Arrête le modèle servi par Colibrì, s'il y en a un (même tenu par un
+    /// `Lease` : ses requêtes échouent, comme [`Engine::unload`]) et attend
+    /// la fin de son processus. Avant le retrait du pack ou quand le réglage
+    /// est coupé : à appeler APRÈS que le pack n'est plus donné à un
+    /// lancement (`Pack::runtime` vide), pour qu'un lancement en cours ne le
+    /// reprenne pas.
+    pub async fn unload_colibri(&self) {
+        let taken = self
+            .inner
+            .take(|instance| instance.served == ServedBy::Colibri);
+        mark_unloaded(&taken);
+        self.inner.stop_all(taken).await;
+    }
+
+    /// Échecs de Colibrì de cette session (modèles servis par
+    /// `llama-server` depuis), pour l'écran du moteur.
+    #[allow(
+        dead_code,
+        reason = "écran du moteur : interface du lot suivant ; lu par les essais (Unix)"
+    )]
+    pub fn colibri_failures(&self) -> Vec<ColibriFailure> {
+        let state = self.inner.state.lock();
+        let mut failures: Vec<ColibriFailure> = state.colibri_failed.values().cloned().collect();
+        failures.sort_by(|a, b| a.model.cmp(&b.model));
+        failures
+    }
+
+    /// Oublie les échecs de Colibrì (pack réactivé ou retiré : une nouvelle
+    /// installation repart de zéro).
+    pub fn colibri_reset(&self) {
+        let mut state = self.inner.state.lock();
+        state.colibri_failed.clear();
+        state.colibri_gpu_failed.clear();
+    }
+
     /// Dossier des journaux (`<données>/logs`).
     pub fn logs_dir(&self) -> PathBuf {
         self.inner.config.logs.clone()
@@ -1115,6 +1276,18 @@ impl Inner {
     fn stop_limit(&self) -> Duration {
         let timing = &self.config.timing;
         timing.stop_grace + timing.kill_wait + Duration::from_secs(1)
+    }
+
+    /// Attente au plus de la fin des processus qui s'arrêtent en tâche de
+    /// fond, avant un lancement : celle de `llama-server`, ou celle, bien
+    /// plus longue, d'un serveur de Colibrì s'il y en a eu un (il attend son
+    /// moteur ; sa mémoire n'est rendue qu'à la fin).
+    fn settle_limit(&self) -> Duration {
+        if self.colibri_seen.load(Ordering::Relaxed) && !*self.closed.borrow() {
+            self.config.colibri.stop_grace + self.config.timing.kill_wait + Duration::from_secs(1)
+        } else {
+            self.stop_limit()
+        }
     }
 
     fn snapshot(&self) -> Vec<RunningModel> {
@@ -1246,6 +1419,8 @@ impl Inner {
             estimate: model.size_bytes,
             memory: journal::Memory::default(),
             cpu_fallback: fallback,
+            served: ServedBy::LlamaCpp,
+            colibri_fallback: false,
             outcome,
             creating,
             unloaded: Arc::new(AtomicBool::new(false)),
@@ -1286,6 +1461,7 @@ impl Inner {
             ctx: instance.spec.ctx,
             model: instance.id.clone(),
             cpu_fallback: instance.cpu_fallback,
+            served_by: instance.served,
             unloaded: instance.unloaded.clone(),
             _guard: LeaseGuard {
                 inner: self.this.clone(),
@@ -1358,6 +1534,12 @@ impl Inner {
                     drop(state);
                     let exited = process.exited().unwrap_or_else(launch::Exited::lost);
                     let log = journal::read(&process.log);
+                    if instance.served == ServedBy::Colibri {
+                        return self.finish_load(Some((
+                            instance,
+                            EngineError::Crashed(colibri::run::tail(&log)),
+                        )));
+                    }
                     if !instance.spec.cpu && journal::vulkan_failed(&log) {
                         self.state
                             .lock()
@@ -1391,6 +1573,11 @@ impl Inner {
                 (None, Err(_)) => None,
             }
         };
+        self.finish_load(outcome);
+    }
+
+    /// Fin d'un chargement raté : ceux qui l'attendent sont prévenus.
+    fn finish_load(&self, outcome: Option<(Instance, EngineError)>) {
         if let Some((instance, error)) = outcome {
             instance.outcome.send_replace(Some(Err(error)));
         }
@@ -1558,7 +1745,40 @@ impl Inner {
             return Err(gone());
         }
         // Un processus arrêté en tâche de fond meurt peut-être encore.
-        self.stopping.settled(self.stop_limit()).await;
+        self.stopping.settled(self.settle_limit()).await;
+        // Quel moteur : Colibrì (pack utilisable, architecture servie,
+        // modèle plus gros que la mémoire), sinon `llama-server`.
+        if let Some(family) = self.route(model, spec.ctx, spec.cpu).await.colibri() {
+            match self
+                .launch_colibri(generation, model, &spec, family, creating)
+                .await
+            {
+                Ok(ready) => return Ok(ready),
+                Err(ColibriEnd::Gone) => return Err(gone()),
+                Err(ColibriEnd::Fatal(error)) => return Err(error),
+                // Repli : `llama-server` sait charger ce modèle (lentement).
+                Err(ColibriEnd::Failed(failure)) => {
+                    // i18n-ignore : journal.
+                    crate::app_log!(
+                        "chatonlm: Colibrì couldn't serve {} ({}: {}); falling back to llama-server",
+                        model.id,
+                        failure.code,
+                        failure.detail
+                    );
+                    if !self.colibri_gave_up(generation, failure) {
+                        return Err(gone());
+                    }
+                }
+            }
+        }
+        // Exclusion : le modèle servi par Colibrì (il remplit la carte) sort
+        // avant tout modèle de `llama-server`, une fois ses requêtes finies.
+        if !self
+            .evict(generation, |instance| instance.served == ServedBy::Colibri)
+            .await
+        {
+            return Err(gone());
+        }
         self.make_room(generation, model, &spec).await;
         let ram_total = self.models.machine().await.map(|machine| machine.ram_total);
         let cache_ram = options::cache_ram_mib(ram_total);
@@ -1691,8 +1911,354 @@ impl Inner {
                     }
                     return Err(EngineError::StartFailed(t!("engine.detail.portTaken")));
                 }
+                // Propre à Colibrì : jamais rendu par `launch::wait_ready`.
+                Err(launch::NotReady::EngineDown) => {
+                    process.stop().await;
+                    return Err(EngineError::StartFailed(exited_unknown()));
+                }
             }
         }
+    }
+
+    /// Moteur qui servirait `model` lancé maintenant avec ce contexte
+    /// (`cpu` : processeur demandé) : règle [`colibri::route::decide`].
+    async fn route(&self, model: &LocalModel, ctx: u32, cpu: bool) -> colibri::route::Verdict {
+        use colibri::route::{Facts, Preference, Verdict, Why, decide};
+        let settings = &self.config.colibri;
+        // Sans pack : rien d'autre n'est lu (cas courant).
+        if settings.runtime().is_none() {
+            return Verdict::Llama(Why::NoPack);
+        }
+        let arch = model.arch.as_deref();
+        if arch.and_then(colibri::families::family).is_none() {
+            return Verdict::Llama(Why::Unserved);
+        }
+        let failed = self.state.lock().colibri_failed.contains_key(&model.id);
+        let need = estimate(model, ctx).await;
+        let capacity = self.models.machine().await.map(|machine| {
+            let gpus: &[_] = if cpu { &[] } else { &machine.gpus };
+            crate::hub::fit::capacity(gpus, machine.ram_total)
+        });
+        decide(Facts {
+            pack: true,
+            arch,
+            need,
+            capacity,
+            // Réglage par modèle : pas encore d'interface. Le forçage des
+            // essais vaut un réglage « Colibrì ».
+            preference: if settings.force {
+                Preference::Colibri
+            } else {
+                Preference::Auto
+            },
+            failed,
+        })
+    }
+
+    /// Exclusion entre Colibrì et `llama-server` : arrête les AUTRES
+    /// modèles chargés qui répondent à `which`, en attendant que ceux qui
+    /// servent (un `Lease`, ou une demande qui attendait leur chargement)
+    /// soient libres : jamais une requête en cours n'est coupée pour cela.
+    /// Les modèles encore en file derrière ce lancement (sans processus) ne
+    /// comptent pas : chacun fera de même à son tour. Faux si le lancement
+    /// `generation` n'est plus attendu (déchargé, fin de l'app).
+    ///
+    /// Sans borne de temps : une réponse en cours avec un autre modèle
+    /// retarde ce chargement jusqu'à sa fin (un appelant qui tiendrait un
+    /// `Lease` d'un modèle en demandant l'autre attendrait sans fin : aucun
+    /// ne le fait).
+    async fn evict(&self, generation: u64, which: impl Fn(&Instance) -> bool) -> bool {
+        loop {
+            if !self.alive(generation) {
+                return false;
+            }
+            let (victims, busy) = {
+                let mut state = self.state.lock();
+                let mut victims = Vec::new();
+                let mut busy: Option<watch::Receiver<usize>> = None;
+                let mut index = 0;
+                while index < state.instances.len() {
+                    let instance = &state.instances[index];
+                    let other = instance.generation != generation
+                        && matches!(instance.phase, Phase::Ready)
+                        && which(instance);
+                    if other && instance.idle() {
+                        victims.push(state.instances.swap_remove(index));
+                        continue;
+                    }
+                    if other && busy.is_none() {
+                        busy = Some(instance.idle.subscribe());
+                    }
+                    index += 1;
+                }
+                (victims, busy)
+            };
+            if !victims.is_empty() {
+                self.changed();
+                for victim in victims {
+                    // i18n-ignore : journal.
+                    crate::app_log!(
+                        "chatonlm: unloading {} (Colibrì and llama-server never share the card)",
+                        victim.id
+                    );
+                    self.stop(victim).await;
+                }
+                self.changed();
+            }
+            let Some(mut busy) = busy else {
+                return true;
+            };
+            // Jusqu'au prochain changement de ses `Lease` (pris, rendu), ou
+            // un instant : une demande qui attendait son chargement n'a pas
+            // encore pris le sien.
+            let _ = tokio::time::timeout(EVICT_POLL, busy.changed()).await;
+        }
+    }
+
+    /// Lancement de `model` par Colibrì : les autres modèles sortent, la
+    /// carte est demandée au reste de l'app, le GGUF est importé, le serveur
+    /// lancé et attendu prêt ; une fois refait sur le processeur si la carte
+    /// échoue.
+    async fn launch_colibri(
+        &self,
+        generation: u64,
+        model: &LocalModel,
+        spec: &Spec,
+        family: colibri::families::Family,
+        creating: &watch::Sender<bool>,
+    ) -> Result<(Arc<launch::Process>, journal::Memory), ColibriEnd> {
+        let settings = &self.config.colibri;
+        // Mémoire affichée : le fichier sans le tenseur lu à la demande,
+        // faute de mesure (Colibrì ne dit pas ce qu'il réserve).
+        let path = PathBuf::from(&model.path);
+        let arch = model.arch.clone();
+        let on_demand = tokio::task::spawn_blocking(move || {
+            crate::hub::gguf::meta::on_demand_bytes(&path, arch.as_deref())
+        })
+        .await
+        .unwrap_or(0);
+        let resident = model.size_bytes.saturating_sub(on_demand);
+        // Noté AVANT de lire le pack : un retrait du pack qui commence
+        // maintenant voit ce modèle et l'arrête ([`Engine::unload_colibri`]).
+        let mut cpu = {
+            let mut state = self.state.lock();
+            let on_cpu = spec.cpu || state.colibri_gpu_failed.contains(&model.id);
+            let Some(instance) = state
+                .instances
+                .iter_mut()
+                .find(|instance| instance.generation == generation)
+            else {
+                return Err(ColibriEnd::Gone);
+            };
+            instance.served = ServedBy::Colibri;
+            instance.estimate = resident;
+            // Long à recharger : 30 minutes de garde par défaut.
+            instance.default_keep = options::DISK_KEEP_ALIVE;
+            instance.cpu_fallback = on_cpu && !spec.cpu;
+            on_cpu
+        };
+        self.changed();
+        let failed = |code: &'static str, detail: String| {
+            ColibriEnd::Failed(ColibriFailure {
+                model: model.id.clone(),
+                code,
+                detail,
+            })
+        };
+        let Some(runtime) = settings.runtime() else {
+            return Err(failed("launch", "the pack is not available".into()));
+        };
+        if !path_is_file(&spec.model) {
+            return Err(ColibriEnd::Fatal(EngineError::MissingFile(
+                spec.model.clone(),
+            )));
+        }
+        // Exclusion : tous les autres modèles sortent (Colibrì remplit la
+        // carte d'après ce qui est libre à son lancement), puis le reste de
+        // l'app rend ce qu'il garde sans s'en servir (images, Whisper),
+        // comme pour un modèle de texte qui ne tient pas.
+        if !self.evict(generation, |_| true).await {
+            return Err(ColibriEnd::Gone);
+        }
+        if !cpu {
+            let hook = self.release_others.lock().clone();
+            if let Some(hook) = hook {
+                hook().await;
+            }
+        }
+        let dirs = settings.dirs(&self.config.logs);
+        let import = colibri::import::ensure(settings, &dirs, &runtime, &model.id, &spec.model)
+            .await
+            .map_err(|error| failed(error.code(), error.detail()))?;
+        if !self.alive(generation) {
+            return Err(ColibriEnd::Gone);
+        }
+        self.colibri_seen.store(true, Ordering::Relaxed);
+        let free_before = self.models.machine_now().await.as_ref().and_then(vram_free);
+        loop {
+            let this = self.this.clone();
+            creating.send_replace(true);
+            let _created = Created(creating);
+            let process = colibri::run::spawn(
+                &colibri::run::Start {
+                    settings,
+                    logs: &self.config.logs,
+                    spawner: &self.spawner,
+                    stopping: &self.stopping,
+                    timing: &self.config.timing,
+                    closed: self.closed.subscribe(),
+                },
+                &runtime,
+                &import,
+                &model.id,
+                spec.ctx,
+                cpu,
+                move |exited| {
+                    if let Some(inner) = this.upgrade() {
+                        inner.exited(generation, exited);
+                    }
+                },
+            )
+            .await
+            .map_err(|error| failed("launch", error.to_string()))?;
+            #[cfg(test)]
+            {
+                let hook = self.hooks.lock().before_attach.clone();
+                if let Some(hook) = hook {
+                    hook(process.pid);
+                }
+            }
+            if !self.attach(generation, &process) {
+                process.stop().await;
+                return Err(ColibriEnd::Gone);
+            }
+            drop(_created);
+            let ready = colibri::run::wait_ready(&process, &self.config.timing, family, || {
+                !self.alive(generation)
+            })
+            .await;
+            let (code, detail) = match ready {
+                Ok(()) => {
+                    #[cfg(test)]
+                    {
+                        let hook = self.hooks.lock().after_ready.clone();
+                        if let Some(hook) = hook {
+                            hook(process.pid);
+                        }
+                    }
+                    // VRAM prise : ce que la carte a perdu de libre pendant
+                    // le chargement (Colibrì n'écrit pas sa mémoire, et le
+                    // processus qui la tient est son moteur, pas le Python
+                    // que l'app connaît) ; 0 si la carte ne le dit pas.
+                    let free_after = self.models.machine_now().await.as_ref().and_then(vram_free);
+                    let gpu = match (cpu, free_before, free_after) {
+                        (false, Some(before), Some(after)) => before.saturating_sub(after),
+                        _ => 0,
+                    };
+                    let memory = journal::Memory {
+                        total: resident,
+                        gpu: gpu.min(resident),
+                        gpu_layers: None,
+                        total_layers: None,
+                        measured: false,
+                    };
+                    return Ok((process, memory));
+                }
+                Err(launch::NotReady::Cancelled) => {
+                    process.stop().await;
+                    return Err(ColibriEnd::Gone);
+                }
+                Err(launch::NotReady::Timeout) => {
+                    process.stop().await;
+                    let millis = self.config.timing.ready_timeout.as_millis();
+                    return Err(ColibriEnd::Fatal(EngineError::NotReady(
+                        u64::try_from(millis.div_ceil(1000)).unwrap_or(u64::MAX),
+                    )));
+                }
+                Err(launch::NotReady::Died(exited)) => (
+                    "died",
+                    format!(
+                        "{}: {}",
+                        exited.text,
+                        colibri::run::tail(&journal::read(&process.log))
+                    ),
+                ),
+                // Moteur mort que le serveur relancerait sans fin, ou autre
+                // programme sur le port : le serveur est arrêté.
+                Err(launch::NotReady::EngineDown) => {
+                    process.stop().await;
+                    (
+                        "engineDown",
+                        colibri::run::tail(&journal::read(&process.log)),
+                    )
+                }
+                Err(launch::NotReady::NotOurs) => {
+                    process.stop().await;
+                    ("notOurs", String::new())
+                }
+            };
+            if cpu {
+                return Err(failed(code, detail));
+            }
+            // La carte a échoué : UN nouvel essai sur le processeur (le
+            // journal du premier essai reste en `.1`).
+            // i18n-ignore : journal.
+            crate::app_log!(
+                "chatonlm: Colibrì failed on the graphics card for {} ({code}: {detail}); retrying on the processor",
+                model.id
+            );
+            cpu = true;
+            let found = {
+                let mut state = self.state.lock();
+                state.colibri_gpu_failed.insert(model.id.clone());
+                match state
+                    .instances
+                    .iter_mut()
+                    .find(|instance| instance.generation == generation)
+                {
+                    Some(instance) => {
+                        instance.cpu_fallback = true;
+                        instance.process = None;
+                        true
+                    }
+                    None => false,
+                }
+            };
+            self.changed();
+            if !found {
+                return Err(ColibriEnd::Gone);
+            }
+        }
+    }
+
+    /// Colibrì a échoué pour le modèle du lancement `generation` : noté
+    /// pour la session (les lancements suivants iront à `llama-server`), et
+    /// le lancement en cours redevient celui d'un modèle de `llama-server`.
+    /// Faux si le lancement n'est plus attendu.
+    fn colibri_gave_up(&self, generation: u64, failure: ColibriFailure) -> bool {
+        let found = {
+            let mut state = self.state.lock();
+            state.colibri_failed.insert(failure.model.clone(), failure);
+            match state
+                .instances
+                .iter_mut()
+                .find(|instance| instance.generation == generation)
+            {
+                Some(instance) => {
+                    instance.served = ServedBy::LlamaCpp;
+                    instance.colibri_fallback = true;
+                    // Le repli de Colibrì sur le processeur ne vaut pas pour
+                    // llama-server, qui essaie la carte.
+                    instance.cpu_fallback = false;
+                    instance.process = None;
+                    instance.default_keep = options::DEFAULT_KEEP_ALIVE;
+                    true
+                }
+                None => false,
+            }
+        };
+        self.changed();
+        found
     }
 
     fn slot_of(&self, generation: u64) -> Option<usize> {
@@ -1771,6 +2337,17 @@ impl Inner {
             .as_ref()
             .map(|process| journal::read(&process.log))
             .unwrap_or_default();
+        if instance.served == ServedBy::Colibri {
+            // i18n-ignore : journal.
+            crate::app_log!(
+                "chatonlm: Colibrì stopped by itself for {} ({}): {}",
+                instance.id,
+                exited.text,
+                colibri::run::tail(&log)
+            );
+            self.changed();
+            return;
+        }
         if !instance.spec.cpu && journal::vulkan_failed(&log) {
             self.state
                 .lock()
@@ -1892,9 +2469,41 @@ impl Inner {
     }
 }
 
+/// Fin d'un lancement par Colibrì qui n'a pas abouti.
+enum ColibriEnd {
+    /// Le lancement n'est plus attendu (déchargé, fin de l'app).
+    Gone,
+    /// Échec qui vaudrait aussi pour `llama-server` (fichier absent, délai
+    /// du prêt dépassé) : rendu tel quel, sans repli.
+    Fatal(EngineError),
+    /// Colibrì ne sert pas ce modèle : repli sur `llama-server`.
+    Failed(ColibriFailure),
+}
+
+/// Entre deux regards sur un modèle occupé qu'un lancement attend
+/// ([`Inner::evict`]).
+const EVICT_POLL: Duration = Duration::from_millis(250);
+
+/// VRAM libre de toutes les cartes ; `None` si l'une ne la dit pas (ou
+/// sans carte : rien à mesurer).
+fn vram_free(machine: &Machine) -> Option<u64> {
+    if machine.gpus.is_empty() {
+        return None;
+    }
+    machine.gpus.iter().map(|gpu| gpu.vram_free).sum()
+}
+
+fn path_is_file(path: &Path) -> bool {
+    path.is_file()
+}
+
 /// Nouveaux ports essayés au plus quand le sien est pris (entre son choix et
 /// la liaison, ou par un autre serveur qui répond à sa place).
 const NEW_PORTS: u32 = 2;
+
+fn exited_unknown() -> String {
+    crate::process::describe_exit(None)
+}
 
 /// Marque « processus en création » levée à la fin de la portée.
 struct Created<'a>(&'a watch::Sender<bool>);

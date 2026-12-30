@@ -481,6 +481,8 @@ async fn serving(access: &crate::llm::Access) -> Vec<String> {
         .running()
         .into_iter()
         .filter(|model| model.state == crate::engine::ModelState::Ready)
+        // Servi par Colibrì : conversation seulement, jamais la correction.
+        .filter(|model| model.served_by == crate::engine::ServedBy::LlamaCpp)
         .filter(|model| {
             installed.iter().any(|local| {
                 same_model(&local.id, &model.id) && !crate::engine::auto::is_code_model(local)

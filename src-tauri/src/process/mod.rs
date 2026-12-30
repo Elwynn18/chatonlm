@@ -46,6 +46,11 @@ mod os;
 pub(crate) use os::Owned;
 #[cfg(all(test, windows))]
 pub(crate) use os::alive;
+/// Arrêt demandé au seul meneur (SIGTERM) : Unix seulement. Sous Windows,
+/// un arrêt poli passe par un moyen propre au programme (fichier d'arrêt de
+/// Colibrì, `engine/colibri/windows.rs`).
+#[cfg(unix)]
+pub(crate) use os::ask_to_stop;
 pub(crate) use os::{
     desktop_changes, exit_signal, is_executable, isolate, isolate_killed_with_app, no_core_dump,
     scrub, terminate, watch_exit,

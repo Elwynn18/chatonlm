@@ -244,7 +244,11 @@ pub async fn load(access: &Access, id: &str) -> Result<(), LlmError> {
     let session = access
         .open(
             id,
-            OpenOptions::default(),
+            // Bouton Load : charger un modèle pour converser.
+            OpenOptions {
+                conversation: true,
+                ..OpenOptions::default()
+            },
             &CancellationToken::new(),
             &|| {},
         )
