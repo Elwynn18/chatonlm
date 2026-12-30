@@ -621,6 +621,11 @@
       "downloadFailed": "The download of the NVIDIA pack failed: {reason}",
       "installFailed": "Couldn't install the NVIDIA pack: {reason}",
       "removeFailed": "couldn't remove the NVIDIA pack: {reason}"
+    },
+    "colibri": {
+      "consentRequired": "confirm that you want to install this third-party software to download the Colibrì pack",
+      "unsupported": "this computer can't use the Colibrì pack",
+      "removeFailed": "couldn't remove the Colibrì pack: {reason}"
     }
   },
   "tools": {

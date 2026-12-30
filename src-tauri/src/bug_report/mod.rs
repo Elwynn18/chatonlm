@@ -85,6 +85,8 @@ pub struct Facts {
     pub language: String,
     /// Moteur de texte (`llama-server`), voir [`engine_line`].
     pub engine: String,
+    /// Pack Colibrì, voir [`colibri_line`] ; `None` : système sans pack.
+    pub colibri: Option<String>,
     /// Fin du journal de l'app.
     pub log: String,
 }
@@ -164,6 +166,31 @@ pub fn engine_line(status: &EngineStatus) -> String {
     format!("llama.cpp {version}, {backend}")
 }
 
+/// Ligne « Colibri pack » du diagnostic : « not installed », « 2.5.0, on »,
+/// « 2.5.0, off », avec le dernier échec s'il y en a un (code, et nom de la
+/// bibliothèque ou du fichier en cause) ; `None` sur un système sans pack.
+pub fn colibri_line(status: &crate::engine::colibri::ColibriStatus) -> Option<String> {
+    use crate::engine::colibri::ColibriPhase;
+    if !status.supported {
+        return None;
+    }
+    let mut line = match status.phase {
+        ColibriPhase::Installed if status.enabled => format!("{}, on", status.version),
+        ColibriPhase::Installed => format!("{}, off", status.version),
+        ColibriPhase::Downloading | ColibriPhase::Verifying => "being installed".to_owned(),
+        ColibriPhase::Removing => "being removed".to_owned(),
+        ColibriPhase::Absent if status.stale => "another version installed".to_owned(),
+        ColibriPhase::Absent => "not installed".to_owned(),
+    };
+    if let Some(error) = status.error {
+        line.push_str(&format!(", last failure: {error:?}"));
+        if let Some(detail) = &status.error_detail {
+            line.push_str(&format!(" ({detail})"));
+        }
+    }
+    Some(line)
+}
+
 /// Texte du diagnostic, tel qu'il est montré puis envoyé.
 pub fn diagnostic(facts: &Facts) -> String {
     let mut text = String::new();
@@ -182,6 +209,9 @@ pub fn diagnostic(facts: &Facts) -> String {
     line("Installed as", &facts.install);
     line("Language", &facts.language);
     line("Engine", &facts.engine);
+    if let Some(colibri) = &facts.colibri {
+        line("Colibri pack", colibri);
+    }
     let log = facts.log.trim_end();
     if !log.is_empty() {
         text.push_str("\n--- chatonlm.log (end) ---\n");

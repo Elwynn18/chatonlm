@@ -621,6 +621,11 @@
       "downloadFailed": "La descarga del paquete de NVIDIA falló: {reason}",
       "installFailed": "No se pudo instalar el paquete de NVIDIA: {reason}",
       "removeFailed": "no se pudo quitar el paquete de NVIDIA: {reason}"
+    },
+    "colibri": {
+      "consentRequired": "confirma que quieres instalar este programa de terceros para descargar el paquete Colibrì",
+      "unsupported": "este equipo no puede usar el paquete Colibrì",
+      "removeFailed": "no se pudo quitar el paquete Colibrì: {reason}"
     }
   },
   "tools": {

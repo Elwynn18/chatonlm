@@ -269,6 +269,9 @@ export async function withApp(
       CHATONLM_CUDA_PACK_URL: "http://127.0.0.1:1",
       CHATONLM_NVIDIA_REDIST_URL: "http://127.0.0.1:1",
       CHATONLM_CUDA_QUEUE_URL: "http://127.0.0.1:1",
+      // Pack Colibrì : la Release de son auteur fermée (rien n'est
+      // téléchargé de GitHub) ; un test du pack donne son faux serveur.
+      CHATONLM_COLIBRI_URL: "http://127.0.0.1:1",
       // Outils de la Transcription : Releases de yt-dlp et de Deno fermées
       // (rien n'est téléchargé de GitHub) ; un test de la Transcription
       // donne le faux GitHub (fake-services github).

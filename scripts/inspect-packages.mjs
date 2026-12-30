@@ -10,6 +10,7 @@
 // bibliothèque et moteur de calcul compris, rien hors du système de base),
 // moteur de transcription (whisper-server construit par
 // scripts/build-whisper-server.sh : de même, sans chargeur Vulkan à lui), et
+// aucun fichier de Colibrì (pack tiers téléchargé à part, jamais redistribué),
 // aucun fichier CUDA, ROCm ni HIP nulle part dans les paquets (le pack CUDA
 // est un téléchargement facultatif de l'app).
 // Rapport lisible sur la sortie standard ; code 1 si un contrôle échoue.
@@ -94,6 +95,15 @@ export const EXCLUDED_ENGINES =
   /(^|[/_.-])(lib)?(cuda|cudart|cublas|cublaslt|cudnn|nvrtc|nvcuda|nvidia|rocm|rocblas|hipblas|amdhip|hip)(\d+)?([/_.-]|$)/i;
 
 /**
+ * Fichiers du pack Colibrì (moteur tiers pour les modèles plus gros que la
+ * mémoire : archives `colibri-terminal-…`, `colibri-engine-…`, programme
+ * `colibri`), refusés partout dans les paquets : le pack est téléchargé par
+ * l'utilisateur depuis la publication de son auteur, et son lot Python
+ * contient des composants que ChatonLM ne distribue pas.
+ */
+export const EXCLUDED_COLIBRI = /(^|[/_.-])colibri([/_.-]|$)/i;
+
+/**
  * Chemins de l'ancien Ollama intégré (versions 0.9.x) : son dossier dans le
  * .deb, dans l'AppImage (et le lien vers celui-ci) et ses notices. Plus rien
  * n'y est livré.
@@ -104,7 +114,7 @@ export const RETIRED_PATHS =
 /**
  * Fichiers CUDA, ROCm ou HIP d'un paquet (`files` : chemins du paquet), où
  * qu'ils soient (EXCLUDED_ENGINES, sur le chemin entier), puis fichiers de
- * l'ancien Ollama intégré (RETIRED_PATHS).
+ * Colibrì (EXCLUDED_COLIBRI) et de l'ancien Ollama intégré (RETIRED_PATHS).
  */
 export function excludedEngineErrors(files) {
   const paths = [...files.keys()];
@@ -114,6 +124,12 @@ export function excludedEngineErrors(files) {
       .map(
         (file) =>
           `fichier CUDA, ROCm ou HIP livré (pack CUDA téléchargé à part) : ${file}`,
+      ),
+    ...paths
+      .filter((file) => EXCLUDED_COLIBRI.test(file))
+      .map(
+        (file) =>
+          `fichier de Colibrì livré (pack Colibrì téléchargé à part) : ${file}`,
       ),
     ...paths
       .filter((file) => RETIRED_PATHS.test(file))

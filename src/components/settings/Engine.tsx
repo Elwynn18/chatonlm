@@ -12,11 +12,15 @@
 // (lien vers elle, case à cocher), progression et annulation, puis
 // interrupteur « Use CUDA », taille, « Remove », et l'échec de CUDA dans la
 // session (repli sur Vulkan). État suivi par l'événement `engine-cuda`.
+// Section « Colibrì » (pack facultatif pour les modèles plus gros que la
+// mémoire), sous la section CUDA : src/components/settings/Colibri.tsx.
 
 import { CpuChipIcon } from "@heroicons/react/20/solid";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import type { CudaStatus } from "@/bindings/CudaStatus";
+import { ColibriSection } from "@/components/settings/Colibri";
+import { BUTTON, ERROR, MUTED } from "@/components/settings/engineStyles";
 import { Row, Switch } from "@/components/settings/Row";
 import { useT } from "@/i18n";
 import { formatBytes, formatPercent } from "@/i18n/format";
@@ -38,12 +42,6 @@ import {
   openEngineLogs,
   openExternal,
 } from "@/lib/ipc";
-
-const BUTTON =
-  "flex h-8 flex-none items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 text-sm font-medium text-neutral-800 outline-none hover:bg-neutral-100 focus-visible:ring-2 focus-visible:ring-accent-fg disabled:opacity-50 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700";
-
-const ERROR = "text-xs break-words text-red-600 dark:text-red-400";
-const MUTED = "text-sm/6 text-zinc-500 dark:text-zinc-400";
 
 /**
  * Ligne « Engine » : version de llama.cpp, accélération, repli de la session,
@@ -124,6 +122,7 @@ export function EngineRow({ descriptionId }: { descriptionId: string }) {
         </p>
       )}
       {status?.available && <CudaSection />}
+      {status?.available && <ColibriSection />}
     </Row>
   );
 }

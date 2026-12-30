@@ -621,6 +621,11 @@
       "downloadFailed": "Le téléchargement du pack NVIDIA a échoué : {reason}",
       "installFailed": "Impossible d'installer le pack NVIDIA : {reason}",
       "removeFailed": "impossible de retirer le pack NVIDIA : {reason}"
+    },
+    "colibri": {
+      "consentRequired": "confirmez que vous voulez installer ce logiciel tiers pour télécharger le pack Colibrì",
+      "unsupported": "cet ordinateur ne peut pas utiliser le pack Colibrì",
+      "removeFailed": "impossible de retirer le pack Colibrì : {reason}"
     }
   },
   "tools": {

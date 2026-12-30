@@ -10,7 +10,9 @@
 //! compte ollama.com, `.ollama/id_ed25519`) et son `ollama.pid`. Gardés : les
 //! modèles de l'ancien Ollama intégré (`ollama/models`, repris par
 //! `local_models::import`) et les
-//! modèles (texte, images, transcription, voix), les outils et le pack CUDA
+//! modèles (texte, images, transcription, voix), les outils, le pack CUDA et
+//! le pack Colibrì (`engine/colibri` : logiciel tiers retéléchargeable, sans
+//! donnée de l'utilisateur ; il se retire par Réglages › Moteur)
 //! téléchargés, le cache du ModelHub, l'icône des notifications,
 //! `launcher.json` (chemin de l'app pour l'extension VS Code, sans
 //! appairage), l'autorisation de coller du portail du bureau.
@@ -223,6 +225,9 @@ mod tests {
             "voice-models/fr/voice.onnx",
             "tools/yt-dlp",
             "engine/cuda/pack/lib.so",
+            "engine/colibri/2.5.0/terminal/app/coli",
+            "engine/colibri/2.5.0/engine/qwen36",
+            "engine/colibri/disabled",
             "modelhub/models/x.json",
             "icons/chatonlm.png",
             "launcher.json",

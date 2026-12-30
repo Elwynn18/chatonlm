@@ -121,6 +121,41 @@
       "computeTooLow": "{name} es demasiado antigua para CUDA 13 (capacidad de cómputo {compute}, se necesita {min}): los modelos usan Vulkan, que funciona bien en ella.",
       "actionError": "No se pudo cambiar el paquete de NVIDIA: {message}",
       "statusError": "No se pudo leer el estado del paquete de NVIDIA: {message}"
+    },
+    "colibri": {
+      "title": "Modelos más grandes que la memoria (Colibrì)",
+      "offer": "Ejecuta modelos más grandes que la memoria de este equipo leyendo sus expertos desde el disco. Descarga opcional de unos {size}.",
+      "thirdParty": "Colibrì es un programa de terceros de Vincenzo Fornaro, bajo la licencia Apache-2.0. ChatonLM lo descarga desde la página de publicación de su autor en GitHub y comprueba sus huellas. Sus programas no están firmados.",
+      "project": "Colibrì en GitHub",
+      "stale": "El paquete Colibrì de este equipo es de otra versión. Instálalo de nuevo para usar Colibrì.",
+      "download": "Instalar…",
+      "consent": "Instalar el paquete Colibrì añade a este equipo programas que los autores de ChatonLM no han escrito y que no están firmados.",
+      "accept": "Quiero instalar este programa de terceros",
+      "confirm": "Instalar",
+      "back": "Cancelar",
+      "downloading": "Descargando: {done} de {total} ({percent})",
+      "verifying": "Comprobando e instalando…",
+      "removing": "Quitando…",
+      "progress": "Descarga del paquete Colibrì",
+      "cancel": "Cancelar",
+      "use": "Usar Colibrì",
+      "active": "Activado: los modelos más grandes que la memoria pueden ejecutarse con Colibrì.",
+      "off": "Desactivado: no se usa Colibrì.",
+      "installed": "Versión {version} instalada ({size}).",
+      "remove": "Quitar",
+      "errors": {
+        "network": "La descarga del paquete Colibrì falló. Comprueba tu conexión a internet y vuelve a intentarlo: la descarga continúa donde se detuvo.",
+        "checksum": "Un archivo recibido no es el que ChatonLM espera: no se instaló nada. Vuelve a intentarlo; actualiza ChatonLM si vuelve a pasar.",
+        "space": "No hay suficiente espacio libre en el disco para el paquete Colibrì.",
+        "extraction": "El paquete Colibrì no se pudo descomprimir de forma segura: no se instaló nada.",
+        "verification": "El paquete Colibrì no coincide con su propia lista de archivos: no se instaló nada.",
+        "missingLibrary": "Colibrì necesita la biblioteca del sistema {library}, que falta en este equipo. Instálala (paquete libgomp1 o libgomp, según la distribución) y vuelve a intentarlo.",
+        "cancelled": "Descarga detenida. Al iniciarla de nuevo, continúa donde se detuvo.",
+        "io": "El paquete Colibrì no se pudo escribir en el disco."
+      },
+      "detail": "Detalles: {detail}",
+      "actionError": "No se pudo cambiar el paquete Colibrì: {message}",
+      "statusError": "No se pudo leer el estado del paquete Colibrì: {message}"
     }
   },
   "updates": {

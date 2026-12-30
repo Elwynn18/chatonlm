@@ -248,6 +248,16 @@ pub fn run() {
                     let _ = handle.emit(engine::cuda::STATUS_EVENT, status);
                 },
             ));
+            // Pack Colibrì facultatif (modèles plus gros que la mémoire) :
+            // état vers la page à chaque changement (événement
+            // `engine-colibri`). Rien ne le lance encore.
+            let handle = app.handle().clone();
+            app.manage(engine::colibri::Colibri::new(
+                engine::colibri::Pack::new(data_dir.join("engine").join("colibri")),
+                move |status| {
+                    let _ = handle.emit(engine::colibri::STATUS_EVENT, status);
+                },
+            ));
             app.manage(text_engine);
             // Outils de la Transcription téléchargés à la demande (yt-dlp,
             // Deno) : état vers la page à chaque changement (événement
@@ -633,6 +643,11 @@ pub fn run() {
             commands::image_models::image_settings,
             commands::image_models::image_set_settings,
             commands::erase::erase_user_data,
+            commands::engine::colibri_cancel,
+            commands::engine::colibri_install,
+            commands::engine::colibri_remove,
+            commands::engine::colibri_set_enabled,
+            commands::engine::colibri_status,
             commands::engine::cuda_cancel,
             commands::engine::cuda_install,
             commands::engine::cuda_remove,
@@ -814,6 +829,7 @@ async fn stop_work(app: &AppHandle) {
     let voice_downloads = app.try_state::<tts::VoiceDownloads>();
     let image_downloads = app.try_state::<image_models::ImageDownloads>();
     let cuda = app.try_state::<engine::cuda::Cuda>();
+    let colibri = app.try_state::<engine::colibri::Colibri>();
     let tools = app.try_state::<tools::Tools>();
     let dictation = app.state::<Dictation>();
     let downloads = async {
@@ -839,6 +855,11 @@ async fn stop_work(app: &AppHandle) {
     let cuda = async {
         if let Some(cuda) = cuda {
             cuda.stop_all(EXIT_GRACE).await;
+        }
+    };
+    let colibri = async {
+        if let Some(colibri) = colibri {
+            colibri.stop_all(EXIT_GRACE).await;
         }
     };
     let tools = async {
@@ -884,6 +905,7 @@ async fn stop_work(app: &AppHandle) {
         voice_downloads,
         image_downloads,
         cuda,
+        colibri,
         tools,
         transcription,
         dictation.shutdown(),

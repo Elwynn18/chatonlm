@@ -1,7 +1,8 @@
 // Inspection de l'installateur Windows de ChatonLM (NSIS) construit par
 // scripts/package-windows.sh : en-tête NSIS, manifeste sans élévation,
 // fichiers extraits par 7-Zip (`7z x`, dans .tools/package/inspect-windows),
-// fichiers attendus, notices, aucun fichier CUDA, ROCm ni HIP (le pack CUDA
+// fichiers attendus, notices, aucun fichier de Colibrì (pack tiers téléchargé
+// à part), aucun fichier CUDA, ROCm ni HIP (le pack CUDA
 // est un téléchargement facultatif de l'app) ni de l'ancien Ollama intégré,
 // crochets NSIS qui retirent celui-ci d'une installation 0.9.x, ONNX Runtime
 // identique à celui de scripts/fetch-onnxruntime.sh, moteur d'images
@@ -38,6 +39,7 @@ import {
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  EXCLUDED_COLIBRI,
   EXCLUDED_ENGINES,
   formatSize,
   testOnlyErrors,
@@ -628,6 +630,12 @@ export function contentProblems({
     if (EXCLUDED_ENGINES.test(file)) {
       errors.push(
         `Fichier CUDA, ROCm ou HIP livré (pack CUDA téléchargé à part) : ${file}`,
+      );
+    }
+    // Aucun fichier de Colibrì (pack tiers téléchargé à part par l'app).
+    if (EXCLUDED_COLIBRI.test(file)) {
+      errors.push(
+        `Fichier de Colibrì livré (pack Colibrì téléchargé à part) : ${file}`,
       );
     }
     const lowerFile = file.toLowerCase();

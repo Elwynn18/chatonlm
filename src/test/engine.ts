@@ -13,8 +13,13 @@
 // défaut : section cachée) ; `cuda_install`, `cuda_cancel`,
 // `cuda_set_enabled` et `cuda_remove` ne font que répondre (l'essai change
 // `cuda` et émet `engine-cuda` lui-même).
+// Pack Colibrì : `colibri_status` rend `colibri` (système sans pack par
+// défaut : section cachée) ; `colibri_install`, `colibri_cancel`,
+// `colibri_set_enabled` et `colibri_remove` ne font que répondre (l'essai
+// change `colibri` et émet `engine-colibri` lui-même).
 
 import type { AppError } from "@/bindings/AppError";
+import type { ColibriStatus } from "@/bindings/ColibriStatus";
 import type { CudaStatus } from "@/bindings/CudaStatus";
 import type { EngineModelsDir } from "@/bindings/EngineModelsDir";
 import type { EngineStatus } from "@/bindings/EngineStatus";
@@ -60,6 +65,28 @@ export function noCuda(): CudaStatus {
   };
 }
 
+/** Taille des deux archives de Colibrì 2.5.0 pour Linux (épingles). */
+export const COLIBRI_DOWNLOAD_BYTES = 99_142_724 + 20_160_066;
+
+/** État du pack Colibrì du faux moteur : système sans pack (section cachée). */
+export function noColibri(): ColibriStatus {
+  return {
+    supported: false,
+    phase: "absent",
+    completedBytes: 0,
+    totalBytes: 0,
+    downloadBytes: COLIBRI_DOWNLOAD_BYTES,
+    version: "2.5.0",
+    installedBytes: null,
+    stale: false,
+    enabled: true,
+    active: false,
+    error: null,
+    errorDetail: null,
+    homepage: "https://github.com/JustVugg/colibri",
+  };
+}
+
 /** Changement du dossier retenu par l'essai (`hold`). */
 export interface HeldChange {
   args: { path: string; moveModels: boolean };
@@ -78,6 +105,8 @@ export interface FakeEngine {
   modelsDir: EngineModelsDir;
   /** Rendu par cuda_status. */
   cuda: CudaStatus;
+  /** Rendu par colibri_status. */
+  colibri: ColibriStatus;
   /** Prochains choix du sélecteur de dossier (vide : annulé). */
   picks: (string | null)[];
   /** Bilan d'un changement réussi, en plus de celui par défaut. */
@@ -131,6 +160,7 @@ export function fakeEngine(simulator: Simulator): FakeEngine {
       bytes: 9.5 * GIB,
     },
     cuda: noCuda(),
+    colibri: noColibri(),
     picks: [],
     moved: {},
     hold: false,
@@ -174,6 +204,23 @@ export function fakeEngine(simulator: Simulator): FakeEngine {
     "cuda_cancel",
     "cuda_set_enabled",
     "cuda_remove",
+  ]) {
+    simulator.handle(command, () => {
+      failure(command);
+      return null;
+    });
+  }
+
+  simulator.handle("colibri_status", () => {
+    failure("colibri_status");
+    return engine.colibri;
+  });
+
+  for (const command of [
+    "colibri_install",
+    "colibri_cancel",
+    "colibri_set_enabled",
+    "colibri_remove",
   ]) {
     simulator.handle(command, () => {
       failure(command);

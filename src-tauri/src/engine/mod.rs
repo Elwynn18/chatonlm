@@ -42,6 +42,7 @@
 
 pub mod auto;
 pub mod binary;
+pub mod colibri;
 pub mod cuda;
 pub mod journal;
 mod launch;

@@ -121,6 +121,41 @@
       "computeTooLow": "{name} is too old for CUDA 13 (compute capability {compute}, {min} needed): models use Vulkan, which works well on it.",
       "actionError": "The NVIDIA pack couldn't be changed: {message}",
       "statusError": "Could not read the state of the NVIDIA pack: {message}"
+    },
+    "colibri": {
+      "title": "Models larger than memory (Colibrì)",
+      "offer": "Runs models larger than this computer's memory by reading their experts from the disk. Optional download of about {size}.",
+      "thirdParty": "Colibrì is third-party software by Vincenzo Fornaro, under the Apache-2.0 license. ChatonLM downloads it from its author's release page on GitHub and checks its fingerprints. Its programs are not signed.",
+      "project": "Colibrì on GitHub",
+      "stale": "The Colibrì pack on this computer is for another version. Install it again to use Colibrì.",
+      "download": "Install…",
+      "consent": "Installing the Colibrì pack adds programs to this computer that the authors of ChatonLM did not write and that are not signed.",
+      "accept": "I want to install this third-party software",
+      "confirm": "Install",
+      "back": "Cancel",
+      "downloading": "Downloading: {done} of {total} ({percent})",
+      "verifying": "Checking and installing…",
+      "removing": "Removing…",
+      "progress": "Download of the Colibrì pack",
+      "cancel": "Cancel",
+      "use": "Use Colibrì",
+      "active": "On: models larger than memory can run with Colibrì.",
+      "off": "Off: Colibrì is not used.",
+      "installed": "Version {version} installed ({size}).",
+      "remove": "Remove",
+      "errors": {
+        "network": "The download of the Colibrì pack failed. Check your internet connection, then try again: the download resumes where it stopped.",
+        "checksum": "A file received isn't the one ChatonLM expects: nothing was installed. Try again; update ChatonLM if this keeps happening.",
+        "space": "Not enough free disk space for the Colibrì pack.",
+        "extraction": "The Colibrì pack couldn't be unpacked safely: nothing was installed.",
+        "verification": "The Colibrì pack doesn't match its own file list: nothing was installed.",
+        "missingLibrary": "Colibrì needs the system library {library}, which is missing on this computer. Install it (package libgomp1 or libgomp, depending on the distribution), then try again.",
+        "cancelled": "Download stopped. Starting it again resumes where it stopped.",
+        "io": "The Colibrì pack couldn't be written to the disk."
+      },
+      "detail": "Details: {detail}",
+      "actionError": "The Colibrì pack couldn't be changed: {message}",
+      "statusError": "Could not read the state of the Colibrì pack: {message}"
     }
   },
   "updates": {

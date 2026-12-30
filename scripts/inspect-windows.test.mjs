@@ -26,7 +26,7 @@ import {
   versionString,
   whisperHookPatterns,
 } from "./inspect-windows.mjs";
-import { EXCLUDED_ENGINES } from "./inspect-packages.mjs";
+import { EXCLUDED_COLIBRI, EXCLUDED_ENGINES } from "./inspect-packages.mjs";
 import { parseEnv, renderSdServerReadme } from "./package-notices.mjs";
 import {
   renderWindowsComponents,
@@ -484,6 +484,24 @@ describe("contenu de l'installateur", () => {
     // Rien de l'installation ordinaire n'y ressemble.
     for (const file of REQUIRED_FILES) {
       expect(EXCLUDED_ENGINES.test(file), file).toBe(false);
+    }
+  });
+
+  it("refuse tout fichier du pack Colibrì, où qu'il soit", () => {
+    const { errors } = contentProblems(
+      installation({
+        "colibri/terminal/python/python.exe": {},
+        "Colibri-engine-2.5.0-windows-x86_64-vulkan.zip": {},
+        "engine/colibri.exe": {},
+      }),
+    );
+    expect(errors).toEqual([
+      "Fichier de Colibrì livré (pack Colibrì téléchargé à part) : Colibri-engine-2.5.0-windows-x86_64-vulkan.zip",
+      "Fichier de Colibrì livré (pack Colibrì téléchargé à part) : colibri/terminal/python/python.exe",
+      "Fichier de Colibrì livré (pack Colibrì téléchargé à part) : engine/colibri.exe",
+    ]);
+    for (const file of REQUIRED_FILES) {
+      expect(EXCLUDED_COLIBRI.test(file), file).toBe(false);
     }
   });
 

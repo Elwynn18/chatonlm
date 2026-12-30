@@ -35,6 +35,7 @@ import {
   dependsNames,
   desktopErrors,
   elfEnd,
+  EXCLUDED_COLIBRI,
   EXCLUDED_ENGINES,
   excludedEngineErrors,
   inspectDeb,
@@ -521,6 +522,46 @@ describe("debErrors", () => {
       "usr/share/icons/hicolor/128x128/apps/chatonlm.png",
     ]) {
       expect(EXCLUDED_ENGINES.test(rel), rel).toBe(false);
+    }
+  });
+
+  it("refuses any file of the Colibrì pack", () => {
+    const colibri = [
+      "usr/lib/chatonlm/colibri/terminal/app/coli",
+      "usr/lib/chatonlm/colibri-engine-2.5.0-linux-x86_64-vulkan.tar.gz",
+      "usr/lib/chatonlm/engine/colibri",
+      "usr/share/doc/chatonlm/licenses/Colibri/LICENSE",
+    ];
+    const files = debFiles(
+      Object.fromEntries(colibri.map((rel) => [rel, "x"])),
+    );
+    expect(check(files)).toEqual(
+      colibri.map(
+        (rel) =>
+          `fichier de Colibrì livré (pack Colibrì téléchargé à part) : ${rel}`,
+      ),
+    );
+    // Noms des fichiers du pack (Linux et Windows).
+    for (const name of [
+      "colibri-terminal-2.5.0-linux-x86_64.tar.gz",
+      "colibri-engine-2.5.0-windows-x86_64-vulkan.zip",
+      "colibri",
+      "colibri.exe",
+      "colibri-tui",
+    ]) {
+      expect(EXCLUDED_COLIBRI.test(name), name).toBe(true);
+    }
+    // Aucun fichier livré n'y ressemble.
+    for (const rel of [
+      ...COMMON_FILES,
+      ...DEB_FILES,
+      ...APPIMAGE_FILES,
+      ...LLAMA_FILES,
+      ...SD_FILES,
+      "usr/bin/chatonlm",
+      "usr/lib/libcolibris.so.1",
+    ]) {
+      expect(EXCLUDED_COLIBRI.test(rel), rel).toBe(false);
     }
   });
 

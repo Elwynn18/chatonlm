@@ -23,6 +23,9 @@ async fn facts(app: &AppHandle) -> Facts {
         Some(engine) => bug_report::engine_line(&super::engine::current(&engine).await),
         None => "unknown".to_owned(),
     };
+    let colibri = app
+        .try_state::<crate::engine::colibri::Colibri>()
+        .and_then(|colibri| bug_report::colibri_line(&colibri.status()));
     Facts {
         version: versions.chatonlm,
         platform: bug_report::platform_name(),
@@ -32,6 +35,7 @@ async fn facts(app: &AppHandle) -> Facts {
         install,
         language: i18n::current().code().to_owned(),
         engine,
+        colibri,
         log: logging::path()
             .map(|path| logging::tail(&path, bug_report::LOG_TAIL))
             .unwrap_or_default(),

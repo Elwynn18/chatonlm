@@ -15,6 +15,9 @@ export const engineStatusKey = ["engineStatus"] as const;
 /** Pack CUDA (`cuda_status`). */
 export const cudaStatusKey = ["cudaStatus"] as const;
 
+/** Pack Colibrì (`colibri_status`). */
+export const colibriStatusKey = ["colibriStatus"] as const;
+
 /** Dossier des modèles (`engine_models_dir`). */
 export const engineModelsDirKey = ["engineModelsDir"] as const;
 

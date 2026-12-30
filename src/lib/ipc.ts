@@ -32,6 +32,7 @@ import type { MenuEntryStatus } from "@/bindings/MenuEntryStatus";
 import type { ModelDetails } from "@/bindings/ModelDetails";
 import type { ChatModel } from "@/bindings/ChatModel";
 import type { EngineRunningModel } from "@/bindings/EngineRunningModel";
+import type { ColibriStatus } from "@/bindings/ColibriStatus";
 import type { CudaStatus } from "@/bindings/CudaStatus";
 import type { ToolsStatus } from "@/bindings/ToolsStatus";
 import type { TranscriptionDetail } from "@/bindings/TranscriptionDetail";
@@ -331,6 +332,49 @@ export function listenCudaStatus(
   onChange: (status: CudaStatus) => void,
 ): Promise<UnlistenFn> {
   return listen<CudaStatus>(CUDA_STATUS_EVENT, (event) =>
+    onChange(event.payload),
+  );
+}
+
+/**
+ * Pack Colibrì facultatif (moteur tiers pour les modèles plus gros que la
+ * mémoire) : état.
+ */
+export function colibriStatus(): Promise<ColibriStatus> {
+  return invoke<ColibriStatus>("colibri_status");
+}
+
+/**
+ * Télécharge et installe le pack Colibrì ; refusé sans l'accord de
+ * l'utilisateur (logiciel tiers, binaires non signés). La suite vient par
+ * l'événement.
+ */
+export function colibriInstall(accept: boolean): Promise<void> {
+  return invoke<void>("colibri_install", { accept });
+}
+
+/** Arrête le téléchargement ou l'installation du pack Colibrì. */
+export function colibriCancel(): Promise<void> {
+  return invoke<void>("colibri_cancel");
+}
+
+/** Réglage « utiliser Colibrì ». */
+export function colibriSetEnabled(enabled: boolean): Promise<void> {
+  return invoke<void>("colibri_set_enabled", { enabled });
+}
+
+/** Retire le pack Colibrì. */
+export function colibriRemove(): Promise<void> {
+  return invoke<void>("colibri_remove");
+}
+
+/** Événement du pack Colibrì : son état complet à chaque changement. */
+export const COLIBRI_STATUS_EVENT = "engine-colibri";
+
+export function listenColibriStatus(
+  onChange: (status: ColibriStatus) => void,
+): Promise<UnlistenFn> {
+  return listen<ColibriStatus>(COLIBRI_STATUS_EVENT, (event) =>
     onChange(event.payload),
   );
 }

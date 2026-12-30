@@ -8,7 +8,7 @@ third-party material listed below, with the notices required by each license.
   Part 2  Other third-party material in ChatonLM source files
   Part 3  Libraries compiled into ChatonLM
   Part 4  System libraries bundled in the AppImage only
-  Part 5  Optional CUDA pack, downloaded on demand
+  Part 5  Optional CUDA pack and optional Colibri pack, downloaded on demand
   Part 6  Speech recognition models, downloaded on demand
   Part 7  Text-to-speech models, downloaded on demand
   Part 8  Voice activity detection model, built into ChatonLM
@@ -958,7 +958,7 @@ bundled, is published next to each AppImage, in the file
 chatonlm_<version>_amd64.AppImage-sources.tar.
 
 
-== Part 5. Optional CUDA pack ==
+== Part 5. Optional CUDA pack and optional Colibri pack ==
 
 The packages and the Windows installer contain no CUDA file. On computers
 with a recent NVIDIA graphics card, ChatonLM offers, in Settings, Engine, an
@@ -993,6 +993,25 @@ downloads them from NVIDIA's server (the "redist" archives of the CUDA
 Toolkit, whose size and SHA-256 are checked), keeps only these three
 libraries unmodified, and stores them with the text of the license in its
 data folder.
+
+-- Optional Colibri pack --
+
+Program:  Colibri (Colibrì), an inference engine for models larger than the
+          computer's memory, https://github.com/JustVugg/colibri,
+          Copyright 2026 Vincenzo Fornaro
+License:  Apache License 2.0
+
+The packages and the Windows installer contain no Colibri file either. The
+Colibri pack is optional third-party software and is not part of ChatonLM:
+it is never shipped with ChatonLM, and ChatonLM does not host it. When the
+user asks for it in Settings, Engine, and has agreed to install this
+third-party software, whose programs are not signed, the app downloads two
+archives of a pinned version from the release page of its author on GitHub
+(the "terminal" bundle and the Vulkan engine, whose size and SHA-256 are
+checked), and stores them unmodified in its data folder, with the license
+texts they carry. The "terminal" bundle contains a Python runtime and other
+third-party components, each under its own license, which ChatonLM does not
+distribute.
 
 
 == Part 6. Speech recognition models ==

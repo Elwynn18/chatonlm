@@ -13,8 +13,76 @@ fn facts() -> Facts {
         install: "AppImage".into(),
         language: "fr".into(),
         engine: "llama.cpp v0.9.0, Vulkan (RTX 3090)".into(),
+        colibri: None,
         log: "2026-11-08T10:00:00Z chatonlm: started\n".into(),
     }
+}
+
+/// Ligne « Colibri pack » : absente sur un système sans pack, sinon l'état
+/// du pack et son dernier échec, juste après le moteur.
+#[test]
+fn the_colibri_line_says_the_state_of_the_pack() {
+    use crate::engine::colibri::manager::ColibriError;
+    use crate::engine::colibri::{ColibriPhase, ColibriStatus};
+    let absent = ColibriStatus {
+        supported: true,
+        phase: ColibriPhase::Absent,
+        completed_bytes: 0,
+        total_bytes: 0,
+        download_bytes: 1,
+        version: "2.5.0".into(),
+        installed_bytes: None,
+        stale: false,
+        enabled: true,
+        active: false,
+        error: None,
+        error_detail: None,
+        homepage: String::new(),
+    };
+    assert_eq!(colibri_line(&absent).as_deref(), Some("not installed"));
+    let unsupported = ColibriStatus {
+        supported: false,
+        ..absent.clone()
+    };
+    assert_eq!(colibri_line(&unsupported), None);
+    let installed = ColibriStatus {
+        phase: ColibriPhase::Installed,
+        active: true,
+        ..absent.clone()
+    };
+    assert_eq!(colibri_line(&installed).as_deref(), Some("2.5.0, on"));
+    let off = ColibriStatus {
+        enabled: false,
+        active: false,
+        ..installed
+    };
+    assert_eq!(colibri_line(&off).as_deref(), Some("2.5.0, off"));
+    let failed = ColibriStatus {
+        error: Some(ColibriError::MissingLibrary),
+        error_detail: Some("libgomp.so.1".into()),
+        ..absent.clone()
+    };
+    assert_eq!(
+        colibri_line(&failed).as_deref(),
+        Some("not installed, last failure: MissingLibrary (libgomp.so.1)")
+    );
+    let stale = ColibriStatus {
+        stale: true,
+        ..absent
+    };
+    assert_eq!(
+        colibri_line(&stale).as_deref(),
+        Some("another version installed")
+    );
+    // Dans le diagnostic : après le moteur ; rien sans pack possible.
+    let text = diagnostic(&Facts {
+        colibri: colibri_line(&failed),
+        ..facts()
+    });
+    assert!(text.contains(
+        "Engine: llama.cpp v0.9.0, Vulkan (RTX 3090)\nColibri pack: not installed, last failure: MissingLibrary (libgomp.so.1)\n"
+    ));
+    assert!(!diagnostic(&facts()).contains("Colibri"));
 }
 
 fn report(include_diagnostic: bool) -> BugReport {

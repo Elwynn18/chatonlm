@@ -1,13 +1,16 @@
 //! Écran du moteur de texte (lot L5b) : état de `llama-server` livré
 //! (version, accélération, repli sur le processeur) et journal des modèles ;
 //! pack CUDA facultatif (`engine::cuda`) : état, téléchargement après la
-//! licence de NVIDIA, annulation, réglage, retrait.
+//! licence de NVIDIA, annulation, réglage, retrait ; pack Colibrì facultatif
+//! (`engine::colibri`, modèles plus gros que la mémoire) : état,
+//! téléchargement après l'accord, annulation, réglage, retrait.
 
 use serde::Serialize;
 use tauri::{AppHandle, State};
 use ts_rs::TS;
 
 use crate::engine::Engine;
+use crate::engine::colibri::{Colibri, ColibriStatus};
 use crate::engine::cuda::{Cuda, CudaStatus};
 use crate::error::AppResult;
 use crate::hub::hardware::Machine;
@@ -148,6 +151,42 @@ pub async fn cuda_set_enabled(cuda: State<'_, Cuda>, enabled: bool) -> AppResult
 pub async fn cuda_remove(engine: State<'_, Engine>, cuda: State<'_, Cuda>) -> AppResult<()> {
     let _frozen = engine.freeze().await;
     cuda.remove().await
+}
+
+/// État du pack Colibrì.
+#[tauri::command]
+pub async fn colibri_status(colibri: State<'_, Colibri>) -> AppResult<ColibriStatus> {
+    Ok(colibri.status())
+}
+
+/// Télécharge et installe le pack Colibrì ; refusé sans l'accord de
+/// l'utilisateur (`accept` : logiciel tiers, binaires non signés), ou sur un
+/// système sans pack. La suite (progression, échec par code) vient par
+/// l'événement `engine-colibri`.
+#[tauri::command]
+pub async fn colibri_install(colibri: State<'_, Colibri>, accept: bool) -> AppResult<()> {
+    colibri.install(accept).await
+}
+
+/// Arrête le téléchargement ou l'installation du pack Colibrì.
+#[tauri::command]
+pub async fn colibri_cancel(colibri: State<'_, Colibri>) -> AppResult<()> {
+    colibri.cancel();
+    Ok(())
+}
+
+/// Réglage « Utiliser Colibrì ».
+#[tauri::command]
+pub async fn colibri_set_enabled(colibri: State<'_, Colibri>, enabled: bool) -> AppResult<()> {
+    colibri.set_enabled(enabled)
+}
+
+/// Retire le pack Colibrì. Rien ne le lance encore (lots suivants) : pas de
+/// moteur à geler ici ; le pack n'est plus donné à un lancement dès le
+/// début du retrait (`Pack::runtime`).
+#[tauri::command]
+pub async fn colibri_remove(colibri: State<'_, Colibri>) -> AppResult<()> {
+    colibri.remove().await
 }
 
 /// Ouvre le dossier des journaux du moteur (`<données>/logs`).
