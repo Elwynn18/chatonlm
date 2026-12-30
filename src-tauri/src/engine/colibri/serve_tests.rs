@@ -1329,6 +1329,13 @@ async fn a_real_small_model_is_served_on_the_processor() {
     let gguf = project.join(
         ".tools/real-data/image-models/blobs/120307ba529eb2439d6c430d94104dabd578497bc7bfe7e322b5d9933b449bd4/Qwen3-8B-Q4_K_M.gguf",
     );
+    // Autre modèle par variables (preuve sur un très gros modèle, sur la
+    // carte) : `CHATONLM_PROOF_GGUF` (premier morceau), `CHATONLM_PROOF_ARCH`,
+    // `CHATONLM_PROOF_GPU=1`.
+    let big = std::env::var_os("CHATONLM_PROOF_GGUF").map(PathBuf::from);
+    let on_card = std::env::var_os("CHATONLM_PROOF_GPU").is_some();
+    let arch = std::env::var("CHATONLM_PROOF_ARCH").unwrap_or_else(|_| "qwen3".into());
+    let gguf = big.unwrap_or(gguf);
     assert!(archives.is_dir() && gguf.is_file(), "local files missing");
     let home_logs = std::env::var_os("HOME").map(|home| PathBuf::from(home).join("colibri-logs"));
     let logs_before = home_logs.as_ref().map(|dir| dir.exists());
@@ -1391,7 +1398,7 @@ async fn a_real_small_model_is_served_on_the_processor() {
         size_bytes: std::fs::metadata(&gguf).unwrap().len(),
         context_max: Some(40_960),
         capabilities: ModelCapabilities::default(),
-        arch: Some("qwen3".into()),
+        arch: Some(arch),
         params_label: Some("8.2B".into()),
         installed_at: 0,
         source: ModelSource::Hf,
@@ -1399,11 +1406,11 @@ async fn a_real_small_model_is_served_on_the_processor() {
     // Un binaire quelconque : llama-server n'est jamais lancé ici.
     let mut config = Config::new(Some(std::env::current_exe().unwrap()), &data);
     config.colibri.force = true;
-    config.force_cpu = true;
+    config.force_cpu = !on_card;
     assert!(config.colibri.runtime().is_some(), "the pack is usable");
     let engine = Engine::new(config, Arc::new(OneModel(model)));
     let options = LoadOptions {
-        ctx: Some(4096),
+        ctx: Some(if on_card { 8192 } else { 4096 }),
         ..LoadOptions::default()
     };
     assert!(engine.colibri_serves(&id, options).await);
@@ -1428,7 +1435,7 @@ async fn a_real_small_model_is_served_on_the_processor() {
     );
     assert!(engine.colibri_failures().is_empty());
     let shown = &engine.running()[0];
-    assert!(shown.cpu_only && !shown.cpu_fallback);
+    assert!(shown.cpu_only != on_card && !shown.cpu_fallback);
     println!(
         "shown: {} bytes, {} on the card",
         shown.size_bytes, shown.vram_bytes
@@ -1441,7 +1448,13 @@ async fn a_real_small_model_is_served_on_the_processor() {
         Message::user("Dis bonjour en une phrase."),
     ]);
     request.think = Think::Off;
-    request.max_tokens = Some(40);
+    request.max_tokens = Some(if on_card { 150 } else { 40 });
+    if on_card {
+        // Une vraie question, pour mesurer un débit.
+        request.messages = vec![Message::user(
+            "Explique en détail comment fonctionne un moteur à quatre temps.",
+        )];
+    }
     let started = Instant::now();
     let (reasoning, content, done) = collect(&lease.endpoint, &request).await.unwrap();
     println!(
@@ -1465,6 +1478,11 @@ async fn a_real_small_model_is_served_on_the_processor() {
     ));
     let usage = usage.expect("usage in the last chunk");
     assert!(usage.prompt > 0 && usage.completion > 0, "{usage:?}");
+    println!(
+        "{} tokens, {:.1} tokens/s (first token included)",
+        usage.completion,
+        f64::from(usage.completion) / started.elapsed().as_secs_f64()
+    );
     assert!(timings.is_none());
     // Ce que le client refuse d'envoyer.
     assert_eq!(
