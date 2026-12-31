@@ -86,8 +86,24 @@ function unpack(archive, into) {
   const args = archive.endsWith(".zip")
     ? ["unzip", ["-q", "-o", archive, "-d", into]]
     : ["tar", ["-xJf", archive, "-C", into]];
-  const result = spawnSync(args[0], args[1], { stdio: "inherit" });
-  if (result.status !== 0) throw new Error(`extraction en échec : ${archive}`);
+  let result = spawnSync(args[0], args[1], { stdio: "inherit" });
+  // Runner Windows sans `unzip` : le tar du système (bsdtar) lit les zip.
+  if (
+    result.error &&
+    archive.endsWith(".zip") &&
+    process.platform === "win32"
+  ) {
+    const tar = path.join(
+      process.env.SystemRoot ?? "C:\\Windows",
+      "System32",
+      "tar.exe",
+    );
+    result = spawnSync(tar, ["-xf", archive, "-C", into], { stdio: "inherit" });
+  }
+  if (result.status !== 0) {
+    const cause = result.error ? ` (${result.error.message})` : "";
+    throw new Error(`extraction en échec : ${archive}${cause}`);
+  }
 }
 
 async function main() {

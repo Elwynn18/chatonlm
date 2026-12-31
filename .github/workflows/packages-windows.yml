@@ -117,6 +117,9 @@ jobs:
       # construction est effacée : elle est refaite.
       - name: Cache Cargo (constructions cmake périmées)
         run: |
+          # Cache froid : pas encore de dossier, rien à trier (`find` y
+          # échouerait, et l'étape avec lui).
+          test -d src-tauri/target || exit 0
           find src-tauri/target -name CMakeCache.txt -path '*/build/*/out/*' 2>/dev/null |
             while IFS= read -r cache; do
               compiler="$(sed -n 's/^CMAKE_C_COMPILER:[A-Z]*=//p' "$cache" | head -1 | tr -d '\r')"
