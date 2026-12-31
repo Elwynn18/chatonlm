@@ -259,7 +259,13 @@ export function MessageList({
       {/* Région toujours présente pendant la réponse : seul son contenu
           change, pour que l'annonce soit fiable. */}
       {isStreaming && (
-        <div role="status" data-testid="loading-status">
+        <div
+          role="status"
+          data-testid="loading-status"
+          // Chargement en cours, dès son annonce : la ligne, elle, attend
+          // 750 ms (lu par les essais : un chargement court ne la montre pas).
+          data-loading={loading ? "" : undefined}
+        >
           {waiting &&
             showDots &&
             (compacting ? (

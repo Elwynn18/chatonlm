@@ -23,16 +23,28 @@ fn ports_avoid_ollama_and_the_test_instance() {
         let port = pick_port(previous).unwrap();
         assert!(!RESERVED_PORTS.contains(&port), "{port}");
     }
-    // Le port précédent est repris tant qu'il est libre.
-    let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    assert_eq!(pick_port(Some(free)).unwrap(), free);
-    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, free)).unwrap();
-    assert_ne!(pick_port(Some(free)).unwrap(), free);
-    drop(held);
+    // Le port précédent est repris tant qu'il est libre. Un autre essai du
+    // même processus peut prendre ce port entre deux lignes : dans ce cas
+    // seulement, on recommence avec un autre.
+    let mut proved = false;
+    for _ in 0..20 {
+        let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        if pick_port(Some(free)).unwrap() != free {
+            continue;
+        }
+        let Ok(held) = TcpListener::bind((Ipv4Addr::LOCALHOST, free)) else {
+            continue;
+        };
+        assert_ne!(pick_port(Some(free)).unwrap(), free);
+        drop(held);
+        proved = true;
+        break;
+    }
+    assert!(proved, "aucun port libre repris en 20 essais");
 }
 
 /// Après SIGKILL, la récolte n'est attendue qu'un temps : un processus

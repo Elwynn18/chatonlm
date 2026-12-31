@@ -175,14 +175,16 @@ await withApp(
     await driver.click(await driver.waitFor("nav a[href$='/c/new']"));
     await driver.waitFor("[data-testid=new-chat]");
 
-    // Deux échanges réels dans la même conversation ; ligne de chargement
-    // notée par la page (elle ne dure que le chargement, ~1 s après les
-    // 750 ms d'attente).
+    // Deux échanges réels dans la même conversation ; chargement noté par la
+    // page sur la région d'état (`data-loading`, posé dès l'annonce) : la
+    // ligne « Loading model... » n'apparaît qu'après 750 ms, et le petit
+    // modèle se charge parfois plus vite sur la carte (son affichage est
+    // prouvé par e2e/model-loading.test.mjs).
     await driver.execute(
       `window.__loadingSeen = false;
        new MutationObserver(() => {
-         if (document.querySelector("[data-testid=loading-model]")) window.__loadingSeen = true;
-       }).observe(document.body, { subtree: true, childList: true });`,
+         if (document.querySelector("[data-testid=loading-status][data-loading]")) window.__loadingSeen = true;
+       }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-loading"] });`,
     );
     const loadingSeen = () =>
       driver.execute(

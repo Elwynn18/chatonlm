@@ -1374,6 +1374,12 @@ async fn stopping_during_the_load() {
         ["chatCreated", "userMessage", "loading", "cancelled"]
     );
     assert_eq!(saved(bench.store(), &recorder.chat_id()).messages.len(), 1);
+    // `loading` est annoncé avant que le moteur ait lancé le processus : sur
+    // une machine chargée, il n'est pas encore compté à cet instant.
+    let waited = Instant::now();
+    while bench.fake.engine().running().is_empty() && waited.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert_eq!(bench.fake.engine().running().len(), 1, "still loading");
     bench.shutdown().await;
 }
