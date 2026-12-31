@@ -168,7 +168,26 @@ pub struct HeaderRecord {
 pub struct RepoData {
     pub repo: Repo,
     pub header: Option<HeaderRecord>,
+    /// Tenseurs lus à la demande déjà cherchés dans les morceaux des
+    /// versions montrées (absent des fiches gardées avant ce champ).
+    #[serde(default)]
+    pub on_demand: Option<OnDemandRecord>,
 }
+
+/// Octets du tenseur lu à la demande de chaque version déjà regardée, pour
+/// un commit du dépôt.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnDemandRecord {
+    pub sha: Option<String>,
+    /// Par fichier de la version (premier morceau) ; 0 : rien trouvé.
+    pub sizes: catalog::OnDemand,
+}
+
+/// Morceaux d'une version dont le début est lu au plus pour y chercher un
+/// tenseur lu à la demande (les derniers : la table de `qwen4exp` est seule
+/// dans le dernier morceau).
+const ON_DEMAND_PARTS: usize = 8;
 
 /// README préparé ; `None` : le dépôt n'en a pas.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -629,8 +648,27 @@ impl Catalog {
         found
     }
 
-    /// Fiche d'un dépôt (« auteur/dépôt »).
+    /// Fiche d'un dépôt (« auteur/dépôt »), version conseillée précisée
+    /// (essais : l'app passe par [`Catalog::repo_version`]).
+    #[cfg(test)]
     pub async fn repo(&self, id: &str, hardware: Option<&HubHardware>) -> HubRepoResult {
+        self.repo_version(id, hardware, None).await
+    }
+
+    /// [`Catalog::repo`], en précisant la mémoire de la version `version`
+    /// (son libellé ; `None` : la version conseillée) quand l'architecture
+    /// du dépôt a un tenseur lu sur le disque à la demande et que la version
+    /// est découpée : le début de ses AUTRES morceaux est lu pour y trouver
+    /// ce tenseur, qui ne compte alors plus dans son besoin. Au plus
+    /// [`ON_DEMAND_PARTS`] requêtes, une fois par version et par commit
+    /// (gardé avec la fiche) ; jamais pour une autre architecture, ni sans
+    /// machine.
+    pub async fn repo_version(
+        &self,
+        id: &str,
+        hardware: Option<&HubHardware>,
+        version: Option<&str>,
+    ) -> HubRepoResult {
         if !valid_id(id) {
             return HubRepoResult {
                 repo: None,
@@ -671,15 +709,137 @@ impl Catalog {
         };
         let known: Vec<&Repo> = lists.iter().flat_map(|list| &list.data.repos).collect();
         let others = catalog::other_sources(&entry.data.repo, &known);
+        let repo = &entry.data.repo;
+        // Ce qui a déjà été cherché pour ce commit.
+        let mut on_demand = entry
+            .data
+            .on_demand
+            .as_ref()
+            .filter(|record| record.sha == repo.sha)
+            .map(|record| record.sizes.clone())
+            .unwrap_or_default();
+        let view = |on_demand: &catalog::OnDemand| {
+            catalog::repo_view_with(repo, header.as_ref(), hardware, others.clone(), on_demand)
+        };
+        let mut shown = view(&on_demand);
+        // Version à préciser : celle demandée, sinon la conseillée.
+        let target = shown
+            .quants
+            .iter()
+            .find(|quant| match version {
+                Some(label) => quant.label == label,
+                None => quant.recommended,
+            })
+            .filter(|quant| quant.refinable)
+            .map(|quant| quant.file.clone());
+        let architecture = repo.architecture.as_deref().or_else(|| {
+            header
+                .as_ref()
+                .and_then(|facts| facts.architecture.as_deref())
+        });
+        if let Some(file) = target
+            && let Some(bytes) = self.on_demand(&key, repo, architecture, &file).await
+        {
+            on_demand.insert(file, bytes);
+            shown = view(&on_demand);
+        }
         HubRepoResult {
-            repo: Some(catalog::repo_view(
-                &entry.data.repo,
-                header.as_ref(),
-                hardware,
-                others,
-            )),
+            repo: Some(shown),
             status,
         }
+    }
+
+    /// Octets du tenseur lu à la demande de la version dont le premier
+    /// morceau est `file` : début (256 Kio) de ses autres morceaux, les
+    /// [`ON_DEMAND_PARTS`] derniers au plus. Le résultat (0 : rien trouvé)
+    /// est gardé avec la fiche pour ce commit. `None` : une requête a
+    /// échoué (rien n'est gardé : un nouvel essai à la prochaine demande).
+    async fn on_demand(
+        &self,
+        key: &str,
+        repo: &Repo,
+        architecture: Option<&str>,
+        file: &str,
+    ) -> Option<u64> {
+        let entries = repo.file_entries();
+        let version = quant::inventory(&repo.id, &entries)
+            .into_iter()
+            .find(|version| version.file == file)?;
+        let size_of = |name: &str| {
+            entries
+                .iter()
+                .find(|entry| entry.path == name)
+                .map_or(0, |entry| entry.size)
+        };
+        let others: Vec<(String, u64)> = version
+            .files
+            .iter()
+            .skip(1)
+            .rev()
+            .take(ON_DEMAND_PARTS)
+            .map(|name| (name.clone(), size_of(name)))
+            .collect();
+        let revision = repo.sha.clone().unwrap_or_else(|| "main".to_owned());
+        let flight = format!("on-demand:{key}@{revision}:{file}");
+        self.flights
+            .run(&flight, || async {
+                let mut found = 0u64;
+                for (name, size) in &others {
+                    let path = format!(
+                        "/{}/resolve/{}/{}",
+                        repo.id,
+                        utf8_percent_encode(&revision, SEGMENT),
+                        utf8_percent_encode(name, SEGMENT)
+                    );
+                    let reply = self
+                        .hf
+                        .get(Request {
+                            path: &path,
+                            timeout: self.detail_timeout,
+                            etag: None,
+                            max_bytes: gguf::HEADER_BYTES,
+                            truncate: true,
+                            expect: Expect::Bytes,
+                            range: Some(&format!("bytes=0-{}", gguf::HEADER_BYTES - 1)),
+                        })
+                        .await;
+                    let Ok(Reply::Body { bytes, .. }) = reply else {
+                        return None;
+                    };
+                    found = found.max(gguf::meta::on_demand_bytes_in_prefix(
+                        &bytes,
+                        *size,
+                        architecture,
+                    ));
+                    // Trouvé : les morceaux restants ne sont pas demandés.
+                    if found > 0 {
+                        break;
+                    }
+                }
+                // Gardé avec la fiche du moment (l'en-tête a pu y être écrit
+                // entre-temps).
+                if let Some(entry) = self.cache.read::<RepoData>(REPOS, key).await {
+                    let mut data = entry.data.clone();
+                    let mut record = data
+                        .on_demand
+                        .take()
+                        .filter(|record| record.sha == repo.sha)
+                        .unwrap_or_else(|| OnDemandRecord {
+                            sha: repo.sha.clone(),
+                            sizes: catalog::OnDemand::new(),
+                        });
+                    record.sizes.insert(file.to_owned(), found);
+                    data.on_demand = Some(record);
+                    let updated = Arc::new(Entry {
+                        fetched_at: entry.fetched_at,
+                        etag: entry.etag.clone(),
+                        data,
+                    });
+                    self.cache.write(REPOS, key, updated).await;
+                }
+                Some(found)
+            })
+            .await
     }
 
     async fn fetch_detail(
@@ -708,7 +868,11 @@ impl Catalog {
                     .and_then(repo::from_json)
                     .ok_or(Failure::Unavailable)?;
                 Ok(Fetched::Fresh {
-                    data: RepoData { repo, header: None },
+                    data: RepoData {
+                        repo,
+                        header: None,
+                        on_demand: None,
+                    },
                     etag,
                 })
             }

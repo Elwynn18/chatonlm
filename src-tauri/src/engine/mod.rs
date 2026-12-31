@@ -39,9 +39,11 @@
 //! - Chaque changement (chargement, prêt, requête finie, déchargement, mort)
 //!   est annoncé par [`Engine::on_change`] (événement [`MODELS_EVENT`] de la
 //!   page).
-//! - Pack Colibrì ([`colibri`], facultatif, contrat 119) : un modèle d'une
-//!   architecture qu'il sert et plus gros que la mémoire est servi par le
-//!   serveur de Colibrì au lieu de `llama-server`. La décision est prise au
+//! - Pack Colibrì ([`colibri`], facultatif, contrat 119) : un mélange
+//!   d'experts d'une architecture qu'il sert et plus gros que la mémoire est
+//!   servi par le serveur de Colibrì au lieu de `llama-server` ; le réglage
+//!   « Moteur » du modèle (`model_prefs.engine`, [`Models::engine_preference`])
+//!   force l'un ou l'autre. La décision est prise au
 //!   LANCEMENT (`Inner::route`, règle pure [`colibri::route::decide`]), sous
 //!   le verrou des lancements ; le modèle reste un modèle de ce moteur comme
 //!   les autres ([`RunningModel::served_by`], `Lease`, minuteur, `unload`,
@@ -152,16 +154,18 @@ pub struct RunningModel {
     pub cpu_only: bool,
     /// Taille annoncée (« 0.6B »).
     pub params_label: Option<String>,
-    /// Moteur qui sert le modèle. Pas encore montré à la page (ni sérialisé
-    /// ni dans le type TypeScript : l'interface de Colibrì est le lot
-    /// suivant, qui l'exposera).
-    #[serde(skip)]
-    #[ts(skip)]
+    /// Moteur qui sert le modèle (pastille « Colibrì » de la page).
     pub served_by: ServedBy,
+    /// Modèle plus gros que la mémoire, lu sur un disque qui n'est pas un
+    /// SSD NVMe (son type : `ssd` ou `hdd`) : avis montré pendant son
+    /// chargement. `None` : il tient en mémoire, NVMe, ou disque inconnu.
+    pub slow_disk: Option<crate::disk::DiskKind>,
 }
 
 /// Moteur qui sert un modèle chargé.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename = "EngineServedBy")]
 pub enum ServedBy {
     /// `llama-server` (llama.cpp), livré avec l'app.
     #[default]
@@ -172,7 +176,9 @@ pub enum ServedBy {
 
 /// Échec de Colibrì pour un modèle pendant cette session : le modèle est
 /// servi par `llama-server` depuis (écran du moteur, journal).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
 pub struct ColibriFailure {
     /// Identifiant du modèle.
     pub model: String,
@@ -316,6 +322,22 @@ pub trait Models: Send + Sync + 'static {
     /// Machine lue maintenant : la mémoire libre avant un lancement (un
     /// modèle prêt depuis la dernière lecture y est compté).
     fn machine_now(&self) -> BoxFuture<'_, Option<Machine>>;
+    /// Moteur choisi pour le modèle `id` (réglage « Moteur » de l'onglet
+    /// Models, `model_prefs.engine`) ; rien de mémorisé, ou base illisible :
+    /// la règle automatique.
+    fn engine_preference<'a>(&'a self, _id: &'a str) -> BoxFuture<'a, colibri::route::Preference> {
+        Box::pin(async { colibri::route::Preference::Auto })
+    }
+    /// Type du disque qui porte `path` (fichier d'un modèle) : lecture du
+    /// système, hors du fil asynchrone.
+    fn disk_kind<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, crate::disk::DiskKind> {
+        let path = path.to_path_buf();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || crate::disk::kind(&path))
+                .await
+                .unwrap_or(crate::disk::DiskKind::Unknown)
+        })
+    }
 }
 
 /// Modèles de la base locale et machine détectée (`CHATONLM_E2E_HARDWARE`
@@ -365,6 +387,25 @@ impl Models for AppModels {
             self.detector.machine_within(Duration::ZERO).await
         })
     }
+
+    fn engine_preference<'a>(&'a self, id: &'a str) -> BoxFuture<'a, colibri::route::Preference> {
+        Box::pin(async move {
+            match &self.store {
+                Some(store) => stored_preference(store, id).await,
+                None => colibri::route::Preference::Auto,
+            }
+        })
+    }
+}
+
+/// Moteur choisi pour le modèle `id` dans la base (`model_prefs.engine`) ;
+/// rien de mémorisé, ou base illisible : « Auto ».
+pub(crate) async fn stored_preference(store: &Store, id: &str) -> colibri::route::Preference {
+    let id = id.to_owned();
+    store
+        .call(move |connection| crate::store::model_prefs::engine(connection, &id))
+        .await
+        .unwrap_or_default()
 }
 
 /// Arrêts de processus en cours (y compris en tâche de fond) : un nouveau
@@ -591,6 +632,9 @@ struct Instance {
     served: ServedBy,
     /// Servi par `llama-server` parce que Colibrì a échoué (repli).
     colibri_fallback: bool,
+    /// Lu sur un disque lent ([`RunningModel::slow_disk`]), décidé au
+    /// lancement.
+    slow_disk: Option<crate::disk::DiskKind>,
     outcome: watch::Sender<Outcome>,
     /// Vrai pendant qu'un processus est créé mais pas encore noté
     /// (`process` encore vide) : un arrêt l'attend.
@@ -644,6 +688,7 @@ impl Instance {
             cpu_only: self.spec.cpu || (self.served == ServedBy::Colibri && self.cpu_fallback),
             params_label: self.params_label.clone(),
             served_by: self.served,
+            slow_disk: self.slow_disk,
         }
     }
 
@@ -1160,10 +1205,6 @@ impl Engine {
 
     /// Échecs de Colibrì de cette session (modèles servis par
     /// `llama-server` depuis), pour l'écran du moteur.
-    #[allow(
-        dead_code,
-        reason = "écran du moteur : interface du lot suivant ; lu par les essais (Unix)"
-    )]
     pub fn colibri_failures(&self) -> Vec<ColibriFailure> {
         let state = self.inner.state.lock();
         let mut failures: Vec<ColibriFailure> = state.colibri_failed.values().cloned().collect();
@@ -1421,6 +1462,7 @@ impl Inner {
             cpu_fallback: fallback,
             served: ServedBy::LlamaCpp,
             colibri_fallback: false,
+            slow_disk: None,
             outcome,
             creating,
             unloaded: Arc::new(AtomicBool::new(false)),
@@ -1746,8 +1788,12 @@ impl Inner {
         }
         // Un processus arrêté en tâche de fond meurt peut-être encore.
         self.stopping.settled(self.settle_limit()).await;
+        // Avis du chargement : modèle plus gros que la mémoire sur un disque
+        // qui n'est pas un SSD NVMe (quel que soit le moteur qui le sert).
+        self.note_slow_disk(generation, model, &spec).await;
         // Quel moteur : Colibrì (pack utilisable, architecture servie,
-        // modèle plus gros que la mémoire), sinon `llama-server`.
+        // mélange d'experts plus gros que la mémoire, ou réglage du modèle),
+        // sinon `llama-server`.
         if let Some(family) = self.route(model, spec.ctx, spec.cpu).await.colibri() {
             match self
                 .launch_colibri(generation, model, &spec, family, creating)
@@ -1920,6 +1966,41 @@ impl Inner {
         }
     }
 
+    /// Note sur le lancement `generation` si `model` sera lu sur un disque
+    /// lent ([`options::slow_disk`]) : plus gros que la mémoire où il ira
+    /// (même règle que la garde de 30 minutes), sur un disque qui n'est pas
+    /// un SSD NVMe. Le type du disque n'est lu que pour un tel modèle.
+    async fn note_slow_disk(&self, generation: u64, model: &LocalModel, spec: &Spec) {
+        let capacity = self.models.machine().await.map(|machine| {
+            let gpus: &[_] = if spec.cpu { &[] } else { &machine.gpus };
+            crate::hub::fit::capacity(gpus, machine.ram_total)
+        });
+        if !options::beyond_memory(estimate(model, spec.ctx).await, capacity) {
+            return;
+        }
+        let kind = self.models.disk_kind(&spec.model).await;
+        let Some(slow) = options::slow_disk(true, kind) else {
+            return;
+        };
+        let found = {
+            let mut state = self.state.lock();
+            let instance = state
+                .instances
+                .iter_mut()
+                .find(|instance| instance.generation == generation);
+            match instance {
+                Some(instance) => {
+                    instance.slow_disk = Some(slow);
+                    true
+                }
+                None => false,
+            }
+        };
+        if found {
+            self.changed();
+        }
+    }
+
     /// Moteur qui servirait `model` lancé maintenant avec ce contexte
     /// (`cpu` : processeur demandé) : règle [`colibri::route::decide`].
     async fn route(&self, model: &LocalModel, ctx: u32, cpu: bool) -> colibri::route::Verdict {
@@ -1934,7 +2015,13 @@ impl Inner {
             return Verdict::Llama(Why::Unserved);
         }
         let failed = self.state.lock().colibri_failed.contains_key(&model.id);
-        let need = estimate(model, ctx).await;
+        // Réglage du modèle ; sans réglage, le forçage des essais vaut un
+        // réglage « Colibrì ».
+        let preference = match self.models.engine_preference(&model.id).await {
+            Preference::Auto if settings.force => Preference::Colibri,
+            preference => preference,
+        };
+        let (need, facts) = estimate_with(model, ctx).await;
         let capacity = self.models.machine().await.map(|machine| {
             let gpus: &[_] = if cpu { &[] } else { &machine.gpus };
             crate::hub::fit::capacity(gpus, machine.ram_total)
@@ -1944,13 +2031,8 @@ impl Inner {
             arch,
             need,
             capacity,
-            // Réglage par modèle : pas encore d'interface. Le forçage des
-            // essais vaut un réglage « Colibrì ».
-            preference: if settings.force {
-                Preference::Colibri
-            } else {
-                Preference::Auto
-            },
+            experts: mixture_of_experts(model, facts.as_ref()),
+            preference,
             failed,
         })
     }
@@ -2537,6 +2619,22 @@ fn died(log: &str, exited: &launch::Exited) -> EngineError {
 /// poids (projecteur compris) + cache de contexte (lu dans l'en-tête GGUF,
 /// sinon estimé d'après la taille annoncée) + marge.
 pub(crate) async fn estimate(model: &LocalModel, ctx: u32) -> u64 {
+    estimate_with(model, ctx).await.0
+}
+
+/// Mélange d'experts : d'après l'en-tête GGUF local (`<arch>.expert_count`),
+/// sinon (en-tête illisible, ou sans cette clé) d'après l'architecture et le
+/// nom du dépôt, comme les listes du ModelHub ([`crate::hub::fit::experts_hint`]).
+fn mixture_of_experts(model: &LocalModel, facts: Option<&crate::hub::gguf::GgufFacts>) -> bool {
+    facts.is_some_and(crate::hub::gguf::GgufFacts::mixture_of_experts)
+        || crate::hub::fit::experts_hint(
+            model.arch.as_deref(),
+            model.repo.rsplit('/').next().unwrap_or(&model.repo),
+        )
+}
+
+/// [`estimate`], avec l'en-tête GGUF lu au passage (`None` : illisible).
+async fn estimate_with(model: &LocalModel, ctx: u32) -> (u64, Option<crate::hub::gguf::GgufFacts>) {
     use crate::hub::gguf::meta;
     let path = PathBuf::from(&model.path);
     // Architecture dont un tenseur est lu sur le disque à la demande : sa
@@ -2556,7 +2654,8 @@ pub(crate) async fn estimate(model: &LocalModel, ctx: u32) -> u64 {
         .and_then(auto::parameters)
         .map(|parameters| parameters as u64);
     let kv = crate::hub::fit::kv_cache(facts.as_ref(), parameters, model.arch.as_deref(), ctx);
-    crate::hub::fit::memory(model.size_bytes.saturating_sub(on_demand), kv, ctx)
+    let need = crate::hub::fit::memory(model.size_bytes.saturating_sub(on_demand), kv, ctx);
+    (need, facts)
 }
 
 /// En-tête GGUF d'un fichier local (début du fichier, borné).

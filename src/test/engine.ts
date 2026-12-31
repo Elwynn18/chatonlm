@@ -16,14 +16,19 @@
 // Pack Colibrì : `colibri_status` rend `colibri` (système sans pack par
 // défaut : section cachée) ; `colibri_install`, `colibri_cancel`,
 // `colibri_set_enabled` et `colibri_remove` ne font que répondre (l'essai
-// change `colibri` et émet `engine-colibri` lui-même).
+// change `colibri` et émet `engine-colibri` lui-même) ; `colibri_failures`
+// rend `colibriFailures`. Moteur par modèle : `model_engines` rend
+// `modelEngines`, `set_model_engine` y écrit et note l'appel
+// (`engineChoices`).
 
 import type { AppError } from "@/bindings/AppError";
+import type { ColibriFailure } from "@/bindings/ColibriFailure";
 import type { ColibriStatus } from "@/bindings/ColibriStatus";
 import type { CudaStatus } from "@/bindings/CudaStatus";
 import type { EngineModelsDir } from "@/bindings/EngineModelsDir";
 import type { EngineStatus } from "@/bindings/EngineStatus";
 import type { FolderMoved } from "@/bindings/FolderMoved";
+import type { ModelEngine } from "@/bindings/ModelEngine";
 import type { Args, FakeChannel, Simulator } from "@/test/simulator";
 
 /** Dossier des modèles par défaut (`<données>/models`). */
@@ -107,6 +112,15 @@ export interface FakeEngine {
   cuda: CudaStatus;
   /** Rendu par colibri_status. */
   colibri: ColibriStatus;
+  /** Rendu par colibri_failures (échecs de Colibrì de la session). */
+  colibriFailures: ColibriFailure[];
+  /**
+   * Rendu par model_engines (modèles que Colibrì sait servir, moteur de
+   * chacun) ; changé par set_model_engine.
+   */
+  modelEngines: ModelEngine[];
+  /** Appels de set_model_engine, dans l'ordre. */
+  engineChoices: ModelEngine[];
   /** Prochains choix du sélecteur de dossier (vide : annulé). */
   picks: (string | null)[];
   /** Bilan d'un changement réussi, en plus de celui par défaut. */
@@ -161,6 +175,9 @@ export function fakeEngine(simulator: Simulator): FakeEngine {
     },
     cuda: noCuda(),
     colibri: noColibri(),
+    colibriFailures: [],
+    modelEngines: [],
+    engineChoices: [],
     picks: [],
     moved: {},
     hold: false,
@@ -214,6 +231,29 @@ export function fakeEngine(simulator: Simulator): FakeEngine {
   simulator.handle("colibri_status", () => {
     failure("colibri_status");
     return engine.colibri;
+  });
+
+  simulator.handle("colibri_failures", () => {
+    failure("colibri_failures");
+    return engine.colibriFailures;
+  });
+
+  simulator.handle("model_engines", () => {
+    failure("model_engines");
+    return engine.modelEngines;
+  });
+
+  simulator.handle("set_model_engine", (args: Args) => {
+    const choice = {
+      model: args.model as string,
+      engine: args.engine as ModelEngine["engine"],
+    };
+    engine.engineChoices.push(choice);
+    failure("set_model_engine");
+    engine.modelEngines = engine.modelEngines.map((each) =>
+      each.model === choice.model ? choice : each,
+    );
+    return null;
   });
 
   for (const command of [

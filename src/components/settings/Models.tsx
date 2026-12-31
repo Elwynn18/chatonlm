@@ -9,7 +9,9 @@
 // changement est enregistré aussitôt (« Saved » de la page, erreur sous la
 // ligne), « Reset to defaults » (General) n'y touche pas. La deuxième règle le
 // pré-prompt, envoyé en message système au début de chaque conversation
-// (PromptField.tsx : enregistré en quittant le champ). La troisième montre
+// (PromptField.tsx : enregistré en quittant le champ). Entre les deux
+// dernières, quand le pack Colibrì est installé, le moteur choisi par modèle
+// (ModelEngines.tsx). La troisième montre
 // d'abord la jauge de la VRAM (VramGauge.tsx), puis les modèles du moteur
 // (en chargement ou chargés ; relus toutes les 2 s tant que l'onglet est
 // affiché, à chaque changement annoncé par le moteur et après chaque
@@ -17,7 +19,9 @@
 // charge un modèle installé (Load ; options et erreurs au nom court du
 // modèle, jamais à l'identifiant brut) ; un escargot (SlowModelSnail.tsx) suit
 // le nom d'un modèle en partie (ou, après l'échec de la carte, tout entier)
-// sur le processeur. Les modèles distants se règlent à part
+// sur le processeur, et une pastille « Colibrì » celui que le pack Colibrì
+// sert (sa part sur la carte n'est pas dite : Colibrì ne donne pas ses
+// couches). Les modèles distants se règlent à part
 // (RemoteModels.tsx). Le bouton d'une action en cours reste focalisable
 // (aria-disabled) ; une ligne déchargée passe le focus à la ligne suivante
 // (ou précédente), sinon au titre de la carte.
@@ -33,6 +37,7 @@ import { useCallback, useId, useRef, useState } from "react";
 import type { EngineRunningModel } from "@/bindings/EngineRunningModel";
 import type { SettingsPatch } from "@/bindings/SettingsPatch";
 import { ModelLabel } from "@/components/ModelLabel";
+import { ModelEngines } from "@/components/settings/ModelEngines";
 import { SlowModelSnail } from "@/components/SlowModelSnail";
 import { PromptField } from "@/components/settings/PromptField";
 import { Row, RowError, Switch } from "@/components/settings/Row";
@@ -252,6 +257,8 @@ export function Models({
           />
         </div>
       </section>
+
+      <ModelEngines onSaved={onSaved} />
 
       <LoadedModels selectedModel={settings.selectedModel} />
     </div>
@@ -613,6 +620,15 @@ function LoadedModelRow({
           <span className="min-w-0">
             <ModelLabel model={model.id} />
           </span>
+          {model.servedBy === "colibri" && (
+            <span
+              data-testid="served-by-colibri"
+              title={t("settings.models.loaded.colibriHint")}
+              className="flex-none rounded-full bg-neutral-200 px-2 py-0.5 text-xs font-medium whitespace-nowrap text-neutral-800 dark:bg-neutral-700 dark:text-neutral-100"
+            >
+              {t("settings.models.loaded.colibri")}
+            </span>
+          )}
           {slow !== null && <SlowModelSnail model={model.id} run={slow} />}
         </div>
         <p className={MUTED}>{runningDetails(t, model, now)}</p>

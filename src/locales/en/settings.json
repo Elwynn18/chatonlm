@@ -141,6 +141,8 @@
       "use": "Use Colibrì",
       "active": "On: models larger than memory can run with Colibrì.",
       "off": "Off: Colibrì is not used.",
+      "sessionFailure": "Colibrì could not start during this session ({model}): {detail}",
+      "sessionFailureHint": "The built-in engine runs these models until ChatonLM restarts, or until Colibrì is turned off and on again.",
       "installed": "Version {version} installed ({size}).",
       "remove": "Remove",
       "errors": {
@@ -282,7 +284,7 @@
   "models": {
     "keepAlive": {
       "label": "Keep models loaded",
-      "description": "How long a model stays in memory after its last use. Default: 5 minutes.",
+      "description": "How long a model stays in memory after its last use. Default: 5 minutes. A model larger than this computer's memory stays 30 minutes by default.",
       "default": "Default",
       "minutes": {
         "one": "{count} min",
@@ -308,6 +310,17 @@
       "description": "Sent to the model at the start of every chat, voice messages and Easy Link bots included, and never shown in the chat. It takes the place of the model's built-in system prompt. Leave empty to send none.",
       "placeholder": "For example: Answer in French, briefly and plainly.",
       "clear": "Clear"
+    },
+    "engine": {
+      "title": "Engine",
+      "description": "Auto uses Colibrì only when the model does not fit in memory.",
+      "reload": "Changing the engine of a loaded model unloads it; it is loaded again the next time you use it.",
+      "label": "Engine for {model}",
+      "auto": "Auto",
+      "llama": "llama.cpp",
+      "colibri": "Colibrì",
+      "saveError": "Couldn't change the engine of {model}: {message}",
+      "reachError": "Couldn't read the engine of each model: {message}"
     },
     "vram": {
       "label": "VRAM",
@@ -343,6 +356,8 @@
       "unloadAll": "Unload all",
       "unload": "Unload",
       "unloading": "Unloading…",
+      "colibri": "Colibrì",
+      "colibriHint": "Colibrì runs this model.",
       "processor": {
         "gpu": "{percent} GPU",
         "cpu": "{percent} CPU",

@@ -202,13 +202,22 @@ describe("machine", () => {
       "Estimates for a 32K context.",
       "Fits your GPU: runs entirely on the graphics card.",
       "Runs partly on CPU: works, but slower.",
+      "Read from disk: larger than your memory, so parts of it are read from the disk as it runs. Slow; an NVMe SSD is recommended.",
       "Too large: needs more memory than this machine has.",
     ]);
     expect(machineHint(en, { ...machine, gpus: [] }).split("\n")).toEqual([
       "Estimates for a 32K context, without a graphics card.",
       "Fits in memory: runs on the processor.",
+      "Read from disk: larger than your memory, so parts of it are read from the disk as it runs. Slow; an NVMe SSD is recommended.",
       "Too large: needs more memory than this machine has.",
     ]);
+    // Le niveau « Lu sur le disque » est expliqué dans chaque langue.
+    expect(machineHint(fr, machine).split("\n")[3]).toBe(
+      "Lu sur le disque\u00a0: plus gros que votre mémoire, des parties sont lues sur le disque à mesure. Lent\u00a0; un SSD NVMe est conseillé.",
+    );
+    expect(machineHint(es, machine).split("\n")[3]).toBe(
+      "Leído desde el disco: más grande que tu memoria, así que algunas partes se leen del disco sobre la marcha. Lento; se recomienda un SSD NVMe.",
+    );
     expect(machineHint(es, machine).split("\n")[0]).toBe(
       "Estimaciones para un contexto de 32K.",
     );

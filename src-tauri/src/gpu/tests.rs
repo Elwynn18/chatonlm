@@ -867,6 +867,7 @@ fn engine_models_become_the_facts_of_the_plan() {
         cpu_only: false,
         params_label: Some("1.5B".into()),
         served_by: crate::engine::ServedBy::LlamaCpp,
+        slow_disk: None,
     };
     let facts = engine_facts(&[
         model("Qwen/Qwen2.5-Coder-1.5B-GGUF:Q8_0", ModelState::Ready),

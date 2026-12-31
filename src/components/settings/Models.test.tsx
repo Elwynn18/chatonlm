@@ -1,7 +1,8 @@
 // Onglet « Models » des réglages face au simulateur : durée avant
 // déchargement (curseur), préchargement (interrupteur), modèles en mémoire
 // (résumé, détails, Unload, Unload all), chargement d'un modèle installé,
-// erreurs, relecture toutes les 2 s tant que l'onglet est affiché.
+// erreurs, relecture toutes les 2 s tant que l'onglet est affiché ; pastille
+// « Colibrì » du modèle que le pack sert, moteur choisi par modèle.
 
 import {
   act,
@@ -13,12 +14,14 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ColibriStatus } from "@/bindings/ColibriStatus";
 import type { Settings } from "@/bindings/Settings";
 import type { SettingsPatch } from "@/bindings/SettingsPatch";
 import { forgetPreloads } from "@/hooks/usePreloadModel";
 import { machineMemoryKey } from "@/hooks/useMachineMemory";
 import { runningModelsKey } from "@/hooks/useRunningModels";
 import { setLanguage } from "@/i18n";
+import { colibriStatusKey } from "@/lib/engine";
 import {
   type FakeBackend,
   fakeBackend,
@@ -37,7 +40,7 @@ afterEach(() => {
 });
 
 const KEEP_DESCRIPTION =
-  "How long a model stays in memory after its last use. Default: 5 minutes.";
+  "How long a model stays in memory after its last use. Default: 5 minutes. A model larger than this computer's memory stays 30 minutes by default.";
 const PRELOAD_DESCRIPTION =
   "Load the model selected in the chat as soon as you choose it and when ChatonLM starts, so your first message doesn't wait.";
 
@@ -1368,6 +1371,339 @@ describe("Settings: Models in other languages", () => {
     backend.runningErrors.list = { kind: "engine", message };
     await within(card).findByRole("alert", undefined, { timeout: 4000 });
     expect(untranslatedTexts(tab(), [message])).toEqual([]);
+  });
+
+  describe("Colibrì", () => {
+    const BIG = "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ2_XS";
+    const SMALL = "unsloth/Qwen3-8B-GGUF:Q4_K_M";
+    const GIB = 1024 ** 3;
+    /** Pack installé (et activé, sauf retouche). */
+    const withPack =
+      (pack: Partial<ColibriStatus> = {}) =>
+      (backend: FakeBackend) => {
+        Object.assign(backend.engine.colibri, {
+          supported: true,
+          phase: "installed",
+          enabled: true,
+          active: true,
+          installedBytes: 120 * 1024 ** 2,
+          ...pack,
+        });
+        backend.engine.modelEngines = [
+          { model: BIG, engine: "auto" },
+          { model: SMALL, engine: "llama" },
+        ];
+      };
+    const engineRows = () =>
+      screen.queryAllByTestId("model-engine").map((row) => {
+        const select = within(row).getByTestId<HTMLSelectElement>(
+          "model-engine-select",
+        );
+        return [row.dataset.model, select.value, select.disabled];
+      });
+    const engineSelect = (model: string) =>
+      within(
+        screen
+          .getAllByTestId("model-engine")
+          .find((row) => row.dataset.model === model)!,
+      ).getByTestId<HTMLSelectElement>("model-engine-select");
+
+    it("marks the loaded model that Colibrì runs, without a share it does not know", async () => {
+      const now = Date.now();
+      setup((backend) => {
+        backend.running = [
+          // Servi par Colibrì : taille sans le tenseur lu à la demande,
+          // aucune couche connue, VRAM non mesurée.
+          runningModel(BIG, {
+            servedBy: "colibri",
+            sizeBytes: 47 * GIB,
+            vramBytes: 0,
+            gpuLayers: null,
+            totalLayers: null,
+            contextLength: 32768,
+            expiresAt: now + 29.5 * MINUTE,
+          }),
+          runningModel("qwen3:0.6b", { expiresAt: now + 4.5 * MINUTE }),
+        ];
+      });
+      await loadedCard();
+      const [big, small] = screen.getAllByTestId("loaded-model");
+      const pill = within(big).getByTestId("served-by-colibri");
+      expect(pill.textContent).toBe("Colibrì");
+      expect(pill.title).toBe("Colibrì runs this model.");
+      expect(within(small).queryByTestId("served-by-colibri")).toBeNull();
+      // Ni « 0 % GPU » ni part inventée : la taille, le contexte, l'échéance.
+      expect(rows()[0]).toEqual([
+        BIG,
+        "47 GB · 32k context · Unloads in 29 minutes",
+      ]);
+      // VRAM non mesurée : pas de pastille de teinte, pas de part sur la jauge.
+      expect(within(big).queryByTestId("vram-swatch")).toBeNull();
+      expect(within(small).queryByTestId("vram-swatch")).not.toBeNull();
+    });
+
+    it("offers no engine choice on a system without a pack", async () => {
+      // Défaut du faux moteur : système sans pack, même avec un modèle
+      // que Colibrì saurait servir.
+      const { simulator } = setup((backend) => {
+        backend.engine.modelEngines = [{ model: BIG, engine: "auto" }];
+      });
+      await loadedCard();
+      await waitFor(() =>
+        expect(simulator.callsTo("colibri_status").length).toBeGreaterThan(0),
+      );
+      expect(screen.queryByTestId("model-engines")).toBeNull();
+      // Sans pack : la liste n'est même pas demandée.
+      expect(simulator.callsTo("model_engines")).toEqual([]);
+    });
+
+    it("offers no engine choice while the pack is not installed", async () => {
+      const { simulator } = setup(withPack({ phase: "absent", active: false }));
+      await loadedCard();
+      await waitFor(() =>
+        expect(simulator.callsTo("colibri_status").length).toBeGreaterThan(0),
+      );
+      expect(screen.queryByTestId("model-engines")).toBeNull();
+      expect(simulator.callsTo("model_engines")).toEqual([]);
+    });
+
+    it("hides the engine choice once the pack is no longer installed", async () => {
+      const { app, backend } = setup(withPack());
+      await screen.findByTestId("model-engines");
+      // Pack retiré (Settings › General) : l'état relu le dit, la carte
+      // part, même avec la liste déjà lue.
+      Object.assign(backend.engine.colibri, {
+        phase: "absent",
+        active: false,
+        installedBytes: null,
+      });
+      await act(() =>
+        app.queryClient.invalidateQueries({ queryKey: colibriStatusKey }),
+      );
+      await waitFor(() =>
+        expect(screen.queryByTestId("model-engines")).toBeNull(),
+      );
+    });
+
+    it("offers no engine choice without a model Colibrì can run", async () => {
+      const { simulator } = setup((backend) => {
+        withPack()(backend);
+        backend.engine.modelEngines = [];
+      });
+      await loadedCard();
+      await waitFor(() =>
+        expect(simulator.callsTo("model_engines")).toHaveLength(1),
+      );
+      expect(screen.queryByTestId("model-engines")).toBeNull();
+    });
+
+    it("shows the engine of each model Colibrì can run, with what Auto means", async () => {
+      setup(withPack());
+      const card = await screen.findByTestId("model-engines");
+      expect(within(card).getByRole("heading").textContent).toBe("Engine");
+      expect(
+        within(card).getByText(
+          "Auto uses Colibrì only when the model does not fit in memory. Changing the engine of a loaded model unloads it; it is loaded again the next time you use it.",
+        ),
+      ).toBeTruthy();
+      expect(engineRows()).toEqual([
+        [BIG, "auto", false],
+        [SMALL, "llama", false],
+      ]);
+      const select = engineSelect(BIG);
+      expect(optionTexts(select)).toEqual(["Auto", "llama.cpp", "Colibrì"]);
+      expect([...select.options].map((option) => option.value)).toEqual([
+        "auto",
+        "llama",
+        "colibri",
+      ]);
+      // Nom accessible au nom court du modèle, description commune.
+      expect(select.getAttribute("aria-label")).toBe(
+        "Engine for Qwen3.8-Flash-Next:UD-IQ2_XS",
+      );
+      expect(
+        document.getElementById(select.getAttribute("aria-describedby")!)
+          ?.textContent,
+      ).toContain("Auto uses Colibrì only when");
+      // Le select garde la place de son chevron (WebKitGTK).
+      expect(select.className).toContain("pr-7");
+    });
+
+    it("saves a choice at once, and reads the loaded models again (the model is unloaded)", async () => {
+      const { simulator, backend } = setup((backend) => {
+        withPack()(backend);
+        backend.running = [runningModel(BIG, { servedBy: "llamaCpp" })];
+      });
+      await screen.findByTestId("model-engines");
+      await loadedCard();
+      expect(rows()).toHaveLength(1);
+      // Le moteur décharge le modèle en enregistrant le choix.
+      simulator.handle("set_model_engine", (args) => {
+        backend.engine.engineChoices.push({
+          model: args.model as string,
+          engine: args.engine as "auto",
+        });
+        backend.engine.modelEngines = backend.engine.modelEngines.map((each) =>
+          each.model === args.model
+            ? { model: each.model, engine: args.engine as "auto" }
+            : each,
+        );
+        backend.running = [];
+        return null;
+      });
+      const reads = () => simulator.callsTo("running_models").length;
+      const before = reads();
+      await userEvent.selectOptions(engineSelect(BIG), "colibri");
+      await screen.findByText("Saved");
+      expect(backend.engine.engineChoices).toEqual([
+        { model: BIG, engine: "colibri" },
+      ]);
+      // Choix relu du moteur, liste des modèles chargés relue aussitôt
+      // (sans attendre la relecture des 2 s).
+      await waitFor(() => expect(reads()).toBeGreaterThan(before), {
+        timeout: 500,
+      });
+      await waitFor(() => expect(rows()).toHaveLength(0));
+      await waitFor(() =>
+        expect(engineRows()).toEqual([
+          [BIG, "colibri", false],
+          [SMALL, "llama", false],
+        ]),
+      );
+      await userEvent.selectOptions(engineSelect(SMALL), "auto");
+      await waitFor(() =>
+        expect(backend.engine.engineChoices).toEqual([
+          { model: BIG, engine: "colibri" },
+          { model: SMALL, engine: "auto" },
+        ]),
+      );
+    });
+
+    it("keeps the choice while it is saved, and goes back with the reason when it is refused", async () => {
+      const { simulator, backend } = setup(withPack());
+      await screen.findByTestId("model-engines");
+      const saving = deferred();
+      simulator.handle("set_model_engine", () => saving.promise);
+      await userEvent.selectOptions(engineSelect(BIG), "colibri");
+      // En attente : le choix reste montré, le select attend.
+      expect(engineRows()[0]).toEqual([BIG, "colibri", true]);
+      expect(engineRows()[1]).toEqual([SMALL, "llama", false]);
+      saving.reject({ kind: "database", message: "disk full" });
+      const alert = await screen.findByTestId("model-engine-error");
+      expect(alert.textContent).toBe(
+        "Couldn't change the engine of Qwen3.8-Flash-Next:UD-IQ2_XS: disk full",
+      );
+      expect(alert.closest("[data-testid=model-engine]")).toBe(
+        screen.getAllByTestId("model-engine")[0],
+      );
+      await waitFor(() =>
+        expect(engineRows()[0]).toEqual([BIG, "auto", false]),
+      );
+      expect(screen.queryByText("Saved")).toBeNull();
+      // Un nouveau choix efface l'échec.
+      simulator.handle("set_model_engine", () => {
+        backend.engine.modelEngines[0] = { model: BIG, engine: "llama" };
+        return null;
+      });
+      await userEvent.selectOptions(engineSelect(BIG), "llama");
+      await waitFor(() =>
+        expect(screen.queryByTestId("model-engine-error")).toBeNull(),
+      );
+      await waitFor(() =>
+        expect(engineRows()[0]).toEqual([BIG, "llama", false]),
+      );
+    });
+
+    it("says when the engine of each model can't be read", async () => {
+      setup((backend) => {
+        withPack()(backend);
+        backend.engine.failures.set("model_engines", {
+          kind: "database",
+          message: "locked",
+        });
+      });
+      const alert = await screen.findByTestId("model-engines-error");
+      expect(alert.textContent).toBe(
+        "Couldn't read the engine of each model: locked",
+      );
+      expect(screen.queryAllByTestId("model-engine")).toEqual([]);
+    });
+
+    it("writes the pill and the engine card from the catalogs", async () => {
+      const { simulator } = setup((backend) => {
+        withPack()(backend);
+        backend.running = [runningModel(BIG, { servedBy: "colibri" })];
+      });
+      await screen.findByTestId("model-engines");
+      await loadedCard();
+      usePseudoLanguage();
+      await waitFor(() =>
+        expect(screen.getByTestId("served-by-colibri").textContent).toBe(
+          "⟦Colibrì⟧",
+        ),
+      );
+      expect(screen.getByTestId("served-by-colibri").title).toBe(
+        "⟦Colibrì runs this model.⟧",
+      );
+      expect(optionTexts(engineSelect(BIG))).toEqual([
+        "⟦Auto⟧",
+        "⟦llama.cpp⟧",
+        "⟦Colibrì⟧",
+      ]);
+      expect(engineSelect(BIG).getAttribute("aria-label")).toBe(
+        "⟦Engine for Qwen3.8-Flash-Next:UD-IQ2_XS⟧",
+      );
+      simulator.handle("set_model_engine", () => {
+        throw { kind: "database", message: "disk full" };
+      });
+      await userEvent.selectOptions(engineSelect(BIG), "colibri");
+      await screen.findByTestId("model-engine-error");
+      expect(
+        untranslatedTexts(screen.getByTestId("model-engines"), [
+          BIG,
+          SMALL,
+          "Qwen3.8-Flash-Next",
+          "Qwen3-8B",
+          "UD-IQ2_XS",
+          "Q4_K_M",
+          "unsloth",
+          "disk full",
+        ]),
+      ).toEqual([]);
+    });
+
+    it("speaks French and Spanish", async () => {
+      const { backend } = setup((backend) => {
+        withPack()(backend);
+        backend.running = [runningModel(BIG, { servedBy: "colibri" })];
+      });
+      await screen.findByTestId("model-engines");
+      await loadedCard();
+      speak(backend, "fr");
+      const card = () => within(screen.getByTestId("model-engines"));
+      expect(card().getByRole("heading").textContent).toBe("Moteur");
+      const description = () =>
+        document.getElementById(
+          engineSelect(BIG).getAttribute("aria-describedby")!,
+        )?.textContent;
+      expect(description()).toBe(
+        "Auto n'utilise Colibrì que si le modèle ne tient pas en mémoire. Changer le moteur d'un modèle chargé le décharge\u00a0; il est rechargé à sa prochaine utilisation.",
+      );
+      expect(engineSelect(BIG).getAttribute("aria-label")).toBe(
+        "Moteur de Qwen3.8-Flash-Next:UD-IQ2_XS",
+      );
+      expect(screen.getByTestId("served-by-colibri").title).toBe(
+        "Colibrì fait tourner ce modèle.",
+      );
+      speak(backend, "es");
+      expect(card().getByRole("heading").textContent).toBe("Motor");
+      expect(description()).toBe(
+        "Auto solo usa Colibrì cuando el modelo no cabe en memoria. Cambiar el motor de un modelo cargado lo libera; se vuelve a cargar la próxima vez que lo uses.",
+      );
+      expect(screen.getByTestId("served-by-colibri").title).toBe(
+        "Colibrì ejecuta este modelo.",
+      );
+    });
   });
 
   it("speaks French and Spanish: steps, plural, sizes, details", async () => {

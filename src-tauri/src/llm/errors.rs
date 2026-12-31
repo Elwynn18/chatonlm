@@ -38,7 +38,8 @@ pub enum LlmError {
     /// Arrêt demandé (ou modèle déchargé à la demande pendant la requête).
     #[error("{}", t!("llm.cancelled"))]
     Cancelled,
-    /// Modèle servi par Colibrì (plus gros que la mémoire), demandé pour
+    /// Modèle servi par Colibrì (plus gros que la mémoire, ou réglé sur
+    /// Colibrì), demandé pour
     /// autre chose qu'une conversation : rien n'est chargé ni envoyé.
     #[error("{}", t!("llm.conversationOnly"))]
     ConversationOnly,

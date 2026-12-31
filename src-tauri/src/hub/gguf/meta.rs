@@ -208,8 +208,32 @@ fn tensor_bytes(path: &Path, tensor: &str) -> u64 {
     let Ok(len) = file.metadata().map(|meta| meta.len()) else {
         return 0;
     };
+    tensor_bytes_from(file, len, tensor)
+}
+
+/// Octets du tenseur lu à la demande de `architecture` d'après le DÉBUT
+/// (`prefix`) d'un fichier distant de `file_len` octets (morceau d'un modèle
+/// découpé, fiche du ModelHub) : sa liste des tenseurs doit tenir dans ce
+/// début (un morceau sans vocabulaire : quelques centaines d'octets à
+/// 0,1 Mio). 0 : architecture sans tel tenseur, tenseur absent de ce
+/// morceau, ou liste au-delà du début lu.
+pub fn on_demand_bytes_in_prefix(prefix: &[u8], file_len: u64, architecture: Option<&str>) -> u64 {
+    let Some(tensor) = on_demand_tensor(architecture) else {
+        return 0;
+    };
+    // La taille du tenseur se mesure jusqu'à la fin du FICHIER ; une lecture
+    // au-delà du début reçu échoue (rien n'est inventé).
+    tensor_bytes_from(
+        std::io::Cursor::new(prefix),
+        file_len.max(prefix.len() as u64),
+        tensor,
+    )
+}
+
+/// [`tensor_bytes`] sur un flux de `len` octets annoncés.
+fn tensor_bytes_from<R: Read + Seek>(reader: R, len: u64, tensor: &str) -> u64 {
     let mut stream = Stream {
-        inner: BufReader::with_capacity(64 * 1024, file),
+        inner: BufReader::with_capacity(64 * 1024, reader),
         pos: 0,
         len,
     };
@@ -742,6 +766,44 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(on_demand_bytes(&whole, Some("qwen4exp")), 4096);
+    }
+
+    /// Morceau distant (fiche du ModelHub) : seul le début du fichier est
+    /// reçu, la taille du tenseur se mesure jusqu'à la fin du fichier
+    /// annoncé. Liste des tenseurs coupée, autre tenseur, autre
+    /// architecture : rien.
+    #[test]
+    fn the_tensor_read_on_demand_is_measured_from_the_start_of_a_remote_part() {
+        let table = "per_layer_token_embd.weight";
+        let whole = with_tensors("", &[(table, 8192)], 32);
+        // Le début reçu : l'en-tête sans les données.
+        let header = &whole[..whole.len() - 8192];
+        let arch = Some("qwen4exp");
+        // Fichier annoncé de 28,8 Go : tout ce qui suit l'en-tête.
+        let announced = 28_800_138_240u64 + header.len() as u64;
+        assert_eq!(
+            on_demand_bytes_in_prefix(header, announced, arch),
+            28_800_138_240
+        );
+        // Un autre tenseur le suit : jusqu'à son décalage seulement.
+        let two = with_tensors("", &[(table, 8192), ("blk.0.w", 64)], 32);
+        let header_two = &two[..two.len() - 8192 - 64];
+        assert_eq!(on_demand_bytes_in_prefix(header_two, 1 << 40, arch), 8192);
+        // Liste coupée avant la fin (début trop court) : rien, sans erreur.
+        assert_eq!(
+            on_demand_bytes_in_prefix(&header[..header.len() - 40], announced, arch),
+            0
+        );
+        assert_eq!(on_demand_bytes_in_prefix(b"", announced, arch), 0);
+        assert_eq!(on_demand_bytes_in_prefix(b"not a gguf", announced, arch), 0);
+        // Morceau sans la table, architecture sans table.
+        let other = with_tensors("", &[("blk.0.attn_q.weight", 4096)], 32);
+        assert_eq!(on_demand_bytes_in_prefix(&other, 1 << 40, arch), 0);
+        assert_eq!(
+            on_demand_bytes_in_prefix(header, announced, Some("qwen3")),
+            0
+        );
+        assert_eq!(on_demand_bytes_in_prefix(header, announced, None), 0);
     }
 
     /// Le vrai modèle d'essai, s'il est sur la machine (hors projet).

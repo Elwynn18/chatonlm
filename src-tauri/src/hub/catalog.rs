@@ -507,12 +507,42 @@ pub fn other_sources(repo: &Repo, known: &[&Repo]) -> Vec<String> {
 }
 
 /// Fiche d'un dépôt : versions avec tailles exactes, estimation de mémoire
-/// (en-tête GGUF s'il a été lu), version conseillée.
+/// (en-tête GGUF s'il a été lu), version conseillée. Sans tenseur lu à la
+/// demande connu (essais : l'app passe par [`repo_view_with`]).
+#[cfg(test)]
 pub fn repo_view(
     repo: &Repo,
     header: Option<&GgufFacts>,
     hardware: Option<&HubHardware>,
     other_sources: Vec<String>,
+) -> HubRepo {
+    repo_view_with(repo, header, hardware, other_sources, &OnDemand::new())
+}
+
+/// Octets du tenseur lu à la demande de chaque version déjà regardée, par
+/// fichier de la version (`HubQuant::file`) ; 0 : regardée, sans tel tenseur.
+pub type OnDemand = std::collections::BTreeMap<String, u64>;
+
+/// Architecture du dépôt (fiche de Hugging Face, sinon en-tête lu) dont un
+/// tenseur est lu sur le disque à la demande (`gguf::meta::on_demand_tensor`).
+pub fn reads_on_demand(repo: &Repo, header: Option<&GgufFacts>) -> bool {
+    let architecture = repo
+        .architecture
+        .as_deref()
+        .or_else(|| header.and_then(|facts| facts.architecture.as_deref()));
+    crate::hub::gguf::meta::on_demand_tensor(architecture).is_some()
+}
+
+/// [`repo_view`], avec ce qu'on sait des tenseurs lus à la demande
+/// (`on_demand`, lu dans les morceaux des versions déjà montrées) : ils ne
+/// comptent pas dans la mémoire de leur version. Une version découpée pas
+/// encore regardée est dite `refinable`.
+pub fn repo_view_with(
+    repo: &Repo,
+    header: Option<&GgufFacts>,
+    hardware: Option<&HubHardware>,
+    other_sources: Vec<String>,
+    on_demand: &OnDemand,
 ) -> HubRepo {
     let parameters = parameters(repo);
     let files = repo.file_entries();
@@ -533,21 +563,28 @@ pub fn repo_view(
     // disent l'architecture et le nom (comme les cartes des listes, pour
     // qu'une carte « lue sur le disque » le reste dans sa fiche).
     //
-    // Limite connue : les tenseurs que llama.cpp lit à la demande (la table
-    // `per_layer_token_embd.weight` de `qwen4exp`, 27,5 Gio) comptent ici
-    // dans le besoin. Leur taille est dans la liste des tenseurs, qui suit
-    // le vocabulaire, hors des 256 Kio lus de l'en-tête distant
-    // ([`gguf::HEADER_BYTES`]) ; une fois le modèle installé, le moteur la
-    // retranche (`engine::estimate`, `gguf::meta::on_demand_bytes`).
+    // Tenseurs que llama.cpp lit à la demande (la table
+    // `per_layer_token_embd.weight` de `qwen4exp`, 27,5 Gio) : hors du
+    // besoin de mémoire. Leur taille est dans la liste des tenseurs d'un
+    // AUTRE morceau que celui de l'en-tête (version découpée) : elle vient
+    // de `on_demand`, rempli version par version par `Catalog::repo` ; tant
+    // qu'elle manque, le tenseur compte (estimation prudente) et la version
+    // est `refinable`. Une version d'un seul fichier garde l'estimation
+    // prudente (sa liste des tenseurs suit le vocabulaire, hors des 256 Kio
+    // lus) ; une fois le modèle installé, le moteur retranche le tenseur
+    // (`engine::estimate`, `gguf::meta::on_demand_bytes`).
+    let reads_on_demand = reads_on_demand(repo, header);
     let experts = header.is_some_and(GgufFacts::mixture_of_experts)
         || fit::experts_hint(repo.architecture.as_deref(), repo.repo_name());
     let mut quants: Vec<HubQuant> = versions
         .iter()
         .map(|version| {
             let download_size = version.size.saturating_add(projector(version));
+            let read_on_demand = on_demand.get(&version.file).copied();
             let memory = context_used.map(|context| {
                 let kv = fit::kv_cache(header, parameters, repo.architecture.as_deref(), context);
-                fit::memory(download_size, kv, context)
+                let weights = download_size.saturating_sub(read_on_demand.unwrap_or(0));
+                fit::memory(weights, kv, context)
             });
             HubQuant {
                 label: version.label.clone(),
@@ -566,6 +603,12 @@ pub fn repo_view(
                     .map(|(hardware, need)| fit::level(need, hardware, experts)),
                 memory,
                 recommended: false,
+                refinable: reads_on_demand
+                    && hardware.is_some()
+                    && version.model.is_some()
+                    && !repo.gated
+                    && version.files.len() > 1
+                    && read_on_demand.is_none(),
             }
         })
         .collect();
@@ -590,6 +633,12 @@ pub fn repo_view(
         quants,
         context_used,
         other_sources,
+        colibri: repo
+            .architecture
+            .as_deref()
+            .or_else(|| header.and_then(|facts| facts.architecture.as_deref()))
+            .and_then(crate::engine::colibri::families::family)
+            .is_some(),
     }
 }
 
@@ -1360,34 +1409,123 @@ mod tests {
         assert_eq!(kept, ["Qwen/Qwen3-8B-GGUF"]);
     }
 
-    /// Limite connue (contrat 119 § 4) : la table `per_layer_token_embd.weight`
-    /// de `qwen4exp` (27,5 Gio dans le modèle d'essai de 76 Go), que llama.cpp
-    /// lit à la demande, ne devrait pas compter dans le besoin de mémoire. Sa
-    /// taille est dans la liste des tenseurs, hors des 256 Kio lus de
-    /// l'en-tête distant : le ModelHub la compte encore. Valeur attendue une
-    /// fois la liste des tenseurs lue à distance : besoin = taille − 27,5 Gio
-    /// + cache + marge.
+    /// Contrat 119 § 4 : la table `per_layer_token_embd.weight` de `qwen4exp`
+    /// (27,5 Gio dans le modèle d'essai de 76 Go), que llama.cpp lit à la
+    /// demande, ne compte pas dans le besoin de mémoire d'une version dont
+    /// les morceaux ont été regardés (`on_demand`, rempli par
+    /// `Catalog::repo`) : besoin = taille − 27,5 Gio + cache + marge. Tant
+    /// qu'ils ne l'ont pas été, elle compte et la version est `refinable`.
     #[test]
-    #[ignore = "limite connue : tenseurs lus à la demande comptés par le ModelHub (taille hors de l'en-tête distant)"]
     fn on_demand_tensors_do_not_count_in_the_hub() {
         let gpu = machine(24);
         let table = 27u64 * (1 << 30) + (1 << 29);
         let size = 76_000_000_000u64;
+        let part = |quant: &str, index: u32, size: u64| RepoFile {
+            name: format!("{quant}/Qwen4-Exp-120B-A8B-{quant}-{index:05}-of-00003.gguf"),
+            size: Some(size),
+        };
         let repo = Repo {
             architecture: Some("qwen4exp".into()),
-            ..single("Qwen/Qwen4-Exp-120B-A8B-GGUF", 120_000_000_000, size)
+            total: Some(120_000_000_000),
+            files: vec![
+                part("Q2_K", 1, 10_000_000),
+                part("Q2_K", 2, size - 10_000_000 - table),
+                part("Q2_K", 3, table),
+                part("Q4_K_M", 1, 10_000_000),
+                part("Q4_K_M", 2, 80_000_000_000),
+                part("Q4_K_M", 3, table),
+            ],
+            ..repo("Qwen/Qwen4-Exp-120B-A8B-GGUF")
         };
         let header = GgufFacts {
             architecture: Some("qwen4exp".into()),
             expert_count: Some(128),
             ..Default::default()
         };
-        let view = repo_view(&repo, Some(&header), Some(&gpu), vec![]);
         let kv = fit::kv_cache(Some(&header), Some(120_000_000_000), Some("qwen4exp"), 4096);
-        assert_eq!(
-            view.quants[0].memory,
-            Some(fit::memory(size - table, kv, 4096))
+        let quant = |view: &HubRepo, label: &str| {
+            view.quants
+                .iter()
+                .find(|quant| quant.label == label)
+                .unwrap()
+                .clone()
+        };
+        // Rien de regardé : la table compte, les deux versions sont à
+        // préciser.
+        let before = repo_view(&repo, Some(&header), Some(&gpu), vec![]);
+        let q2 = quant(&before, "Q2_K");
+        assert_eq!(q2.memory, Some(fit::memory(size, kv, 4096)));
+        assert!(q2.refinable && quant(&before, "Q4_K_M").refinable);
+        // Les morceaux de Q2_K regardés : sa table ne compte plus, et le
+        // téléchargement reste entier.
+        let mut on_demand = OnDemand::new();
+        on_demand.insert(q2.file.clone(), table);
+        let view = repo_view_with(&repo, Some(&header), Some(&gpu), vec![], &on_demand);
+        let q2 = quant(&view, "Q2_K");
+        assert_eq!(q2.memory, Some(fit::memory(size - table, kv, 4096)));
+        assert_eq!(q2.download_size, size);
+        assert!(!q2.refinable);
+        // L'autre version, pas encore regardée, garde l'estimation prudente.
+        let q4 = quant(&view, "Q4_K_M");
+        assert_eq!(q4, quant(&before, "Q4_K_M"));
+        assert!(q4.refinable);
+        // 76 Go avec la table : au-delà de la mémoire (47,6 Gio) ; sans : dedans.
+        assert_eq!(quant(&before, "Q2_K").fit, Some(HubFit::Disk));
+        assert_eq!(q2.fit, Some(HubFit::Partial));
+        // Regardée sans rien trouver (0) : plus à préciser, rien retranché.
+        on_demand.insert(q4.file.clone(), 0);
+        let none = repo_view_with(&repo, Some(&header), Some(&gpu), vec![], &on_demand);
+        assert!(!quant(&none, "Q4_K_M").refinable);
+        assert_eq!(quant(&none, "Q4_K_M").memory, q4.memory);
+        // Rien à préciser : sans machine, pour une autre architecture, ou
+        // pour une version d'un seul fichier.
+        assert!(
+            repo_view(&repo, Some(&header), None, vec![])
+                .quants
+                .iter()
+                .all(|quant| !quant.refinable)
         );
+        let other = Repo {
+            architecture: Some("qwen3moe".into()),
+            ..repo.clone()
+        };
+        assert!(
+            repo_view(&other, None, Some(&gpu), vec![])
+                .quants
+                .iter()
+                .all(|quant| !quant.refinable)
+        );
+        let whole = Repo {
+            architecture: Some("qwen4exp".into()),
+            ..single("Qwen/Qwen4-Exp-120B-A8B-GGUF", 120_000_000_000, size)
+        };
+        assert!(!repo_view(&whole, Some(&header), Some(&gpu), vec![]).quants[0].refinable);
+    }
+
+    /// La fiche dit si Colibrì sert l'architecture du dépôt (table de
+    /// `engine::colibri::families`, jamais recopiée dans la page) : d'après
+    /// la fiche de Hugging Face, sinon l'en-tête lu.
+    #[test]
+    fn the_repository_tells_whether_colibri_serves_its_architecture() {
+        let served = |architecture: Option<&str>, header: Option<&GgufFacts>| {
+            let repo = Repo {
+                architecture: architecture.map(str::to_owned),
+                ..repo("Qwen/Qwen3-8B-GGUF")
+            };
+            repo_view(&repo, header, None, vec![]).colibri
+        };
+        assert!(served(Some("qwen3"), None));
+        assert!(served(Some("qwen4exp"), None));
+        assert!(!served(Some("llama"), None));
+        assert!(!served(Some("gemma3"), None));
+        assert!(!served(None, None));
+        let header = GgufFacts {
+            architecture: Some("qwen3moe".into()),
+            ..Default::default()
+        };
+        assert!(served(None, Some(&header)));
+        // La fiche de Hugging Face prime sur l'en-tête.
+        assert!(!served(Some("llama"), Some(&header)));
     }
 
     #[test]

@@ -61,6 +61,14 @@ impl Models for BenchModels {
             }
         })
     }
+
+    /// Comme l'app : le réglage « Moteur » du modèle, lu dans la base.
+    fn engine_preference<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> BoxFuture<'a, engine::colibri::route::Preference> {
+        Box::pin(engine::stored_preference(&self.store, id))
+    }
 }
 
 /// Carte factice de 24 Gio, 20 libres ; 64 Gio de RAM.

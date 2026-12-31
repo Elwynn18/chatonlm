@@ -81,12 +81,21 @@ export interface DemoRepo {
   gated?: boolean;
   languages?: string[];
   /** Versions imposées ; sinon une gamme standard. */
-  quants?: Omit<HubQuant, "fit" | "memory" | "recommended">[];
+  quants?: Omit<HubQuant, "fit" | "memory" | "recommended" | "refinable">[];
   /** Variantes à ajouter à la gamme standard (fichier, étiquette). */
   extra?: { label: string; file: string; bits: number; tier: HubQuantTier }[];
   /** Version rangée dans un sous-dossier (non téléchargeable). */
   subfolder?: boolean;
   otherSources?: string[];
+  /** Architecture servie par le pack Colibrì (invitation de la fiche). */
+  colibri?: boolean;
+  /**
+   * Tenseur lu sur le disque à la demande, par libellé de version (octets) :
+   * la version est « à préciser » (`refinable`) tant que la fiche n'a pas
+   * été demandée pour elle (`hub_repo` avec `version`, ou sans version pour
+   * la conseillée) ; ensuite ces octets ne comptent plus dans sa mémoire.
+   */
+  onDemand?: Record<string, number>;
 }
 
 function caps(...names: (keyof HubCapabilities)[]): HubCapabilities {
@@ -694,6 +703,9 @@ export function fakeHub(simulator: Simulator, host: HubHost): FakeHub {
     return model;
   }
 
+  /** Versions déjà précisées, par dépôt (`<id>:<libellé>`). */
+  const refined = new Set<string>();
+
   function quants(repo: DemoRepo): HubQuant[] {
     const parameters = repo.model.parameters ?? 0;
     const name = repo.model.id.split("/")[1].replace(/[-_]gguf$/i, "");
@@ -733,12 +745,18 @@ export function fakeHub(simulator: Simulator, host: HubHost): FakeHub {
         })
         .sort((a, b) => b.size - a.size);
     const list: HubQuant[] = base.map((quant) => {
-      const memory = memoryFor(quant.downloadSize, parameters);
+      const onDemand = repo.onDemand?.[quant.label];
+      const looked = refined.has(`${repo.model.id}:${quant.label}`);
+      const memory = memoryFor(
+        quant.downloadSize - (looked ? (onDemand ?? 0) : 0),
+        parameters,
+      );
       return {
         ...quant,
         fit: fitFor(memory, hasExperts(repo)),
         memory: hub.hardware ? Math.round(memory) : null,
         recommended: false,
+        refinable: onDemand !== undefined && !looked && hub.hardware !== null,
       };
     });
     const available = list.filter((quant) => quant.model !== null);
@@ -943,6 +961,13 @@ export function fakeHub(simulator: Simulator, host: HubHost): FakeHub {
       };
     }
     if (!data) return { repo: null, status: state };
+    // Version à préciser : celle demandée, sinon la conseillée.
+    const asked =
+      (args.version as string | null | undefined) ??
+      quants(repo).find((quant) => quant.recommended)?.label;
+    if (asked !== undefined && repo.onDemand?.[asked] !== undefined) {
+      refined.add(`${repo.model.id}:${asked}`);
+    }
     const detail: HubRepo = {
       model: summary(repo),
       sha: `sha-${repo.model.id}`,
@@ -954,6 +979,7 @@ export function fakeHub(simulator: Simulator, host: HubHost): FakeHub {
         ? Math.min(hub.hardware.context, repo.model.contextLength ?? Infinity)
         : null,
       otherSources: repo.otherSources ?? [],
+      colibri: repo.colibri === true,
     };
     const recommended = detail.quants.find((q) => q.recommended);
     if (recommended) detail.model.estimatedSize = recommended.downloadSize;

@@ -5,8 +5,14 @@
 // sources du même modèle. Un téléchargement fini ne vaut « Installed » que
 // s'il est plus récent que la dernière lecture des modèles installés : un
 // modèle supprimé depuis redevient téléchargeable. Version « lue sur le
-// disque » (plus grosse que la mémoire) : ce que cela veut dire, et un
-// avertissement si le dossier des modèles n'est pas sur un SSD NVMe.
+// disque » (plus grosse que la mémoire) : ce que cela veut dire, un
+// avertissement si le dossier des modèles n'est pas sur un SSD NVMe, et, pour
+// une architecture que le pack Colibrì sait servir (dit par la fiche), une
+// ligne selon l'état du pack : invitation à l'installer (lien vers Settings ›
+// General, où est la ligne « Engine »), « Colibrì will run this model », ou
+// pack installé mais désactivé ; rien sur un système sans pack. La mémoire
+// d'une version à préciser (`refinable`) est redemandée au moteur quand elle
+// est choisie (useHubVersionMemory).
 
 import { CheckCircleIcon, LockClosedIcon } from "@heroicons/react/24/outline";
 import { ArrowDownTrayIcon } from "@heroicons/react/20/solid";
@@ -29,10 +35,15 @@ import {
   useDownloadActions,
   useDownloads,
 } from "@/hooks/useDownloads";
-import { useHubHardware, useHubInstalled, useUseInChat } from "@/hooks/useHub";
+import {
+  useHubHardware,
+  useHubInstalled,
+  useHubVersionMemory,
+  useUseInChat,
+} from "@/hooks/useHub";
 import { useT } from "@/i18n";
 import { formatBytes } from "@/i18n/format";
-import { engineModelsDirKey } from "@/lib/engine";
+import { colibriStatusKey, engineModelsDirKey } from "@/lib/engine";
 import {
   formatContext,
   hasGpu,
@@ -40,7 +51,7 @@ import {
   isActiveDownload,
   repoParams,
 } from "@/lib/hub";
-import { engineModelsDir, errorMessage } from "@/lib/ipc";
+import { colibriStatus, engineModelsDir, errorMessage } from "@/lib/ipc";
 import { displayTag } from "@/lib/modelNames";
 
 /** Versions montrées avant « Show all ». */
@@ -138,6 +149,8 @@ function Versions({ repo, headingId }: { repo: HubRepo; headingId: string }) {
   if (chosenIndex < start || chosenIndex >= start + VISIBLE_VERSIONS) {
     start = windowAt(chosenIndex);
   }
+  // Version choisie à préciser : le moteur regarde ses morceaux.
+  useHubVersionMemory(repo.model.id, chosen);
   const collapsed = !expanded && quants.length > VISIBLE_VERSIONS;
   const visible = collapsed
     ? quants.slice(start, start + VISIBLE_VERSIONS)
@@ -179,7 +192,9 @@ function Versions({ repo, headingId }: { repo: HubRepo; headingId: string }) {
             : t("hub.versions.showAll", { count: quants.length })}
         </button>
       )}
-      {chosen?.model && chosen.fit === "disk" && <DiskNotice />}
+      {chosen?.model && chosen.fit === "disk" && (
+        <DiskNotice colibri={repo.colibri} />
+      )}
       {chosen?.model && (
         <DownloadArea
           key={chosen.model}
@@ -297,9 +312,10 @@ function VersionOption({
  * qu'elle sera lente ; et, si le dossier des modèles est sur un disque que
  * l'on sait ne pas être un SSD NVMe (SSD SATA, disque dur), qu'elle le sera
  * beaucoup. Type de disque inconnu (réseau, volume non décrit) ou pas encore
- * lu : seulement le premier texte.
+ * lu : seulement le premier texte. `colibri` : l'architecture du dépôt est
+ * servie par le pack Colibrì (ligne de ColibriNotice).
  */
-function DiskNotice() {
+function DiskNotice({ colibri }: { colibri: boolean }) {
   const t = useT();
   const folder = useQuery({
     queryKey: engineModelsDirKey,
@@ -319,7 +335,58 @@ function DiskNotice() {
           {t("hub.versions.diskNotNvme")}
         </p>
       )}
+      {colibri && <ColibriNotice />}
     </div>
+  );
+}
+
+const SETTINGS_LINK =
+  "rounded-md font-medium text-accent-fg underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-accent-fg";
+
+/**
+ * Ce que le pack Colibrì change pour une version lue sur le disque, d'après
+ * son état : pas installé, invitation et lien vers les réglages du moteur ;
+ * installé et activé, il servira ce modèle ; installé mais désactivé, le
+ * dire, avec le même lien. Rien sur un système sans pack, ni tant que l'état
+ * n'est pas lu (ou illisible).
+ */
+function ColibriNotice() {
+  const t = useT();
+  const pack = useQuery({ queryKey: colibriStatusKey, queryFn: colibriStatus });
+  const status = pack.data;
+  if (!status?.supported) return null;
+  const settings = (text: string) => (
+    <Link
+      to="/settings"
+      search={{ section: "general" }}
+      data-testid="colibri-settings-link"
+      className={SETTINGS_LINK}
+    >
+      {text}
+    </Link>
+  );
+  const state =
+    status.phase !== "installed" ? "absent" : status.enabled ? "active" : "off";
+  return (
+    <p
+      data-testid="colibri-notice"
+      data-state={state}
+      className="mt-1.5 text-neutral-600 dark:text-neutral-300"
+    >
+      {state === "active" ? (
+        t("hub.versions.colibriActive")
+      ) : state === "off" ? (
+        <>
+          {t("hub.versions.colibriOff")}{" "}
+          {settings(t("hub.versions.colibriTurnOn"))}
+        </>
+      ) : (
+        <>
+          {t("hub.versions.colibriOffer")}{" "}
+          {settings(t("hub.versions.colibriInstall"))}
+        </>
+      )}
+    </p>
   );
 }
 

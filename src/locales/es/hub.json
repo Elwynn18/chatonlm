@@ -44,6 +44,7 @@
       "fitsGpu": "Cabe en tu GPU: se ejecuta por completo en la tarjeta gráfica.",
       "fitsMemory": "Cabe en memoria: se ejecuta en el procesador.",
       "partial": "Parcialmente en la CPU: funciona, pero más lento.",
+      "disk": "Leído desde el disco: más grande que tu memoria, así que algunas partes se leen del disco sobre la marcha. Lento; se recomienda un SSD NVMe.",
       "tooLarge": "Demasiado grande: necesita más memoria de la que tiene este equipo."
     }
   },
@@ -166,6 +167,11 @@
     "memoryContext": "Necesita unos {size} de memoria con un contexto de {context}.",
     "diskHint": "Más grande que tu memoria: será lento. Se recomienda un SSD NVMe.",
     "diskNotNvme": "Tu carpeta de modelos no está en un SSD NVMe: este modelo será muy lento.",
+    "colibriOffer": "El motor opcional Colibrì ejecuta modelos como este mucho más rápido.",
+    "colibriInstall": "Instalar en Configuración",
+    "colibriActive": "Colibrì ejecutará este modelo.",
+    "colibriOff": "El motor Colibrì está instalado pero desactivado.",
+    "colibriTurnOn": "Activarlo en Configuración",
     "showAll": "Mostrar las {count} versiones",
     "showFewer": "Mostrar menos versiones",
     "download": "Descargar · {size}",

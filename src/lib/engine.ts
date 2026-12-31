@@ -18,6 +18,12 @@ export const cudaStatusKey = ["cudaStatus"] as const;
 /** Pack Colibrì (`colibri_status`). */
 export const colibriStatusKey = ["colibriStatus"] as const;
 
+/** Échecs de Colibrì de la session (`colibri_failures`). */
+export const colibriFailuresKey = ["colibriFailures"] as const;
+
+/** Moteur choisi par modèle (`model_engines`). */
+export const modelEnginesKey = ["modelEngines"] as const;
+
 /** Dossier des modèles (`engine_models_dir`). */
 export const engineModelsDirKey = ["engineModelsDir"] as const;
 

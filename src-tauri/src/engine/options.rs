@@ -28,10 +28,29 @@ pub const DISK_KEEP_ALIVE: Duration = Duration::from_secs(1800);
 /// `Disk` du ModelHub) : tout modèle chargé au-delà de la mémoire est lu sur
 /// le disque et coûte aussi cher à recharger.
 pub fn default_keep_alive(need: u64, capacity: Option<u64>) -> Duration {
-    if capacity.is_some_and(|capacity| need > capacity) {
+    if beyond_memory(need, capacity) {
         DISK_KEEP_ALIVE
     } else {
         DEFAULT_KEEP_ALIVE
+    }
+}
+
+/// Le modèle (`need` octets) ne tient pas dans la mémoire utilisable
+/// `capacity` : il est lu sur le disque à mesure. Machine inconnue : faux.
+pub fn beyond_memory(need: u64, capacity: Option<u64>) -> bool {
+    capacity.is_some_and(|capacity| need > capacity)
+}
+
+/// Disque trop lent pour un modèle lu sur le disque (`beyond` :
+/// [`beyond_memory`]) : son type quand ce n'est pas un SSD NVMe (SSD d'un
+/// autre bus, disque dur), pour l'avis montré pendant le chargement. Rien
+/// pour un modèle qui tient en mémoire, un NVMe, ni un disque de type
+/// inconnu (réseau, volume non décrit : rien à affirmer).
+pub fn slow_disk(beyond: bool, kind: crate::disk::DiskKind) -> Option<crate::disk::DiskKind> {
+    use crate::disk::DiskKind;
+    match kind {
+        DiskKind::Ssd | DiskKind::Hdd if beyond => Some(kind),
+        _ => None,
     }
 }
 
@@ -349,6 +368,24 @@ mod tests {
             DEFAULT_KEEP_ALIVE
         );
         assert_eq!(default_keep_alive(480 * GIB, None), DEFAULT_KEEP_ALIVE);
+        // Avis du disque : seulement lu sur le disque, et seulement un SSD
+        // d'un autre bus ou un disque dur.
+        use crate::disk::DiskKind;
+        assert!(beyond_memory(48 * GIB, Some(47 * GIB)));
+        assert!(!beyond_memory(47 * GIB, Some(47 * GIB)));
+        assert!(!beyond_memory(480 * GIB, None));
+        assert_eq!(slow_disk(true, DiskKind::Ssd), Some(DiskKind::Ssd));
+        assert_eq!(slow_disk(true, DiskKind::Hdd), Some(DiskKind::Hdd));
+        assert_eq!(slow_disk(true, DiskKind::Nvme), None);
+        assert_eq!(slow_disk(true, DiskKind::Unknown), None);
+        for kind in [
+            DiskKind::Ssd,
+            DiskKind::Hdd,
+            DiskKind::Nvme,
+            DiskKind::Unknown,
+        ] {
+            assert_eq!(slow_disk(false, kind), None, "{kind:?}");
+        }
         let options = LoadOptions::from_settings(0, 60);
         assert_eq!(options.ctx, None);
         assert_eq!(options.keep_alive, KeepAlive::For(Duration::from_secs(60)));

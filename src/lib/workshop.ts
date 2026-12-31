@@ -165,6 +165,7 @@ const ERROR_CODES = [
   "noModel",
   "modelNotFound",
   "remoteOff",
+  "conversationOnly",
   "contextTooSmall",
   "contextExceeded",
   "unreadable",

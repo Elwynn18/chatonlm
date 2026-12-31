@@ -985,22 +985,31 @@ async fn the_import_is_reused_redone_and_cleaned() {
     bench.engine.shutdown().await;
 }
 
-/// La règle du contrat sans forçage : seul le modèle plus gros que la
-/// mémoire d'une architecture servie va à Colibrì.
+/// La règle du contrat sans forçage : seul le mélange d'experts plus gros
+/// que la mémoire d'une architecture servie va à Colibrì ; un modèle dense
+/// aussi gros reste à llama-server (Colibrì devrait le tenir en mémoire).
 #[tokio::test(flavor = "multi_thread")]
-async fn only_a_model_larger_than_the_memory_goes_to_colibri() {
+async fn only_a_mixture_of_experts_larger_than_the_memory_goes_to_colibri() {
     let mut trace = PathBuf::new();
     let bench = bench_with(|config| trace = fake_settings(config, false));
     // Banc : 24 Gio de VRAM, 64 Gio de RAM → capacité 21,6 + 58 = 79,6 Gio.
     let small = bench.install("simple", 8 * GIB);
+    // Mélange d'experts : dit par son architecture (`…moe`).
     let huge = bench.install("huge", 90 * GIB);
+    bench.set_arch(&huge, "qwen3moe");
+    // Dense (`qwen3`, aucun indice d'experts) et aussi gros.
+    let dense = bench.install("dense", 90 * GIB);
     let unserved = bench.install("unserved", 90 * GIB);
     bench.set_arch(&unserved, "llama");
     assert!(!bench.engine.colibri_serves(&small, kept()).await);
     assert!(bench.engine.colibri_serves(&huge, kept()).await);
+    assert!(!bench.engine.colibri_serves(&dense, kept()).await);
     assert!(!bench.engine.colibri_serves(&unserved, kept()).await);
     assert!(!bench.engine.colibri_serves("test/absent:Q4", kept()).await);
     let lease = bench.engine.ensure(&small, kept()).await.unwrap();
+    assert_eq!(lease.served_by, ServedBy::LlamaCpp);
+    drop(lease);
+    let lease = bench.engine.ensure(&dense, kept()).await.unwrap();
     assert_eq!(lease.served_by, ServedBy::LlamaCpp);
     drop(lease);
     assert!(lines(&trace.join("spawns.log")).is_empty());
@@ -1008,6 +1017,71 @@ async fn only_a_model_larger_than_the_memory_goes_to_colibri() {
     assert_eq!(lease.served_by, ServedBy::Colibri);
     // Chargé : la réponse vient de ce qui tourne.
     assert!(bench.engine.colibri_serves(&huge, kept()).await);
+    drop(lease);
+    bench.engine.shutdown().await;
+}
+
+/// Le réglage « Moteur » du modèle, lu au lancement : « Colibrì » prend un
+/// petit modèle et un modèle dense plus gros que la mémoire, « llama.cpp »
+/// garde à llama-server le mélange d'experts que « Auto » donnerait à
+/// Colibrì ; jamais une architecture que Colibrì ne sert pas.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_engine_chosen_for_a_model_is_read_at_its_launch() {
+    use crate::engine::colibri::route::Preference;
+    let mut trace = PathBuf::new();
+    let bench = bench_with(|config| trace = fake_settings(config, false));
+    let small = bench.install("simple", 8 * GIB);
+    let dense = bench.install("dense", 90 * GIB);
+    let huge = bench.install("huge", 90 * GIB);
+    bench.set_arch(&huge, "qwen3moe");
+    let unserved = bench.install("unserved", 8 * GIB);
+    bench.set_arch(&unserved, "llama");
+    let served_by = async |id: &str| {
+        let lease = bench.engine.ensure(id, kept()).await.unwrap();
+        let served = lease.served_by;
+        drop(lease);
+        bench.engine.unload(id).await;
+        served
+    };
+    // Auto (rien de réglé).
+    assert_eq!(served_by(&small).await, ServedBy::LlamaCpp);
+    assert_eq!(served_by(&dense).await, ServedBy::LlamaCpp);
+    assert_eq!(served_by(&huge).await, ServedBy::Colibri);
+    // « Colibrì » : quelle que soit la taille, dense compris.
+    bench.set_preference(&small, Preference::Colibri);
+    bench.set_preference(&dense, Preference::Colibri);
+    assert!(bench.engine.colibri_serves(&small, kept()).await);
+    assert_eq!(served_by(&small).await, ServedBy::Colibri);
+    assert_eq!(served_by(&dense).await, ServedBy::Colibri);
+    // « llama.cpp » : même le mélange d'experts plus gros que la mémoire.
+    bench.set_preference(&huge, Preference::Llama);
+    assert!(!bench.engine.colibri_serves(&huge, kept()).await);
+    let spawns = lines(&trace.join("spawns.log")).len();
+    assert_eq!(served_by(&huge).await, ServedBy::LlamaCpp);
+    assert_eq!(lines(&trace.join("spawns.log")).len(), spawns);
+    // Revenu à « Auto » : la règle de nouveau.
+    bench.set_preference(&huge, Preference::Auto);
+    bench.set_preference(&small, Preference::Auto);
+    assert_eq!(served_by(&huge).await, ServedBy::Colibri);
+    assert_eq!(served_by(&small).await, ServedBy::LlamaCpp);
+    // Architecture non servie : « Colibrì » n'y change rien.
+    bench.set_preference(&unserved, Preference::Colibri);
+    assert_eq!(served_by(&unserved).await, ServedBy::LlamaCpp);
+    bench.engine.shutdown().await;
+}
+
+/// Le forçage des essais vaut un réglage « Colibrì », sauf pour un modèle
+/// réglé sur « llama.cpp ».
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_set_to_llama_cpp_ignores_the_forcing() {
+    use crate::engine::colibri::route::Preference;
+    let (bench, _trace) = colibri_bench();
+    let id = bench.install("simple", GIB);
+    assert!(bench.engine.colibri_serves(&id, kept()).await);
+    bench.set_preference(&id, Preference::Llama);
+    assert!(!bench.engine.colibri_serves(&id, kept()).await);
+    let lease = bench.engine.ensure(&id, kept()).await.unwrap();
+    assert_eq!(lease.served_by, ServedBy::LlamaCpp);
     drop(lease);
     bench.engine.shutdown().await;
 }

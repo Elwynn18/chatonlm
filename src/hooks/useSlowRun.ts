@@ -3,7 +3,9 @@
 // que la zone est affichée, mis à jour à chaque changement annoncé par le
 // moteur (événement `engine-models`, useEngineModelEvents) et après chaque
 // chargement ou déchargement (invalidation de runningModelsKey, qui couvre
-// cette clé).
+// cette clé). Aussi l'avis de la note « Loading model... » : le modèle en
+// cours de chargement est plus gros que la mémoire et lu sur un disque qui
+// n'est pas un SSD NVMe (useSlowDiskLoad).
 
 import { useQuery } from "@tanstack/react-query";
 import { runningModelsKey } from "@/hooks/useRunningModels";
@@ -23,4 +25,23 @@ export function useSlowRun(model: string | null): SlowRun | null {
   });
   if (model === null || !query.data) return null;
   return slowRun(query.data, model);
+}
+
+/**
+ * Vrai si un modèle en cours de chargement dans le moteur est lu sur un
+ * disque lent (`slowDisk` du moteur : plus gros que la mémoire, dossier des
+ * modèles sur un SSD d'un autre bus ou un disque dur). À n'appeler que
+ * pendant un chargement (SlowDiskNotice, monté sous « Loading model... ») :
+ * la liste est lue au montage, puis l'événement du moteur la met à jour.
+ */
+export function useSlowDiskLoad(): boolean {
+  const query = useQuery({
+    queryKey: [...runningModelsKey, "chat"],
+    queryFn: runningModels,
+    refetchInterval: SLOW_RUN_INTERVAL_MS,
+    retry: false,
+  });
+  return (query.data ?? []).some(
+    (model) => model.state === "loading" && model.slowDisk !== null,
+  );
 }

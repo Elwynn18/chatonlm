@@ -54,7 +54,8 @@
   "messages": {
     "edit": "edit",
     "error": "Error",
-    "loadingModel": "Loading model..."
+    "loadingModel": "Loading model...",
+    "loadingSlowDisk": "This model is larger than the memory and your models folder is not on an NVMe SSD: it will be very slow."
   },
   "slowModel": "Slower replies: {percent} of {model} runs on the processor (not enough graphics memory)",
   "slowModelFallback": "Slower replies: {model} runs on the processor (the graphics card couldn't run it)",

@@ -217,6 +217,7 @@ describe("a typed Hugging Face id", () => {
       fit: null,
       memory: null,
       recommended: false,
+      refinable: false,
       ...fields,
     });
     const repo = {

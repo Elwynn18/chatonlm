@@ -1,10 +1,12 @@
 use std::sync::LazyLock;
 
 use futures_util::{StreamExt, stream};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
+use ts_rs::TS;
 
 use crate::chat::stream::Think;
+use crate::engine::colibri::route::Preference;
 use crate::engine::{Engine, RunningModel as EngineRunningModel};
 use crate::error::{AppError, AppResult};
 use crate::hub::state::Catalog;
@@ -189,8 +191,92 @@ pub async fn set_think_pref(store: State<'_, Store>, model: String, think: Think
         .await
 }
 
-/// Modèles du moteur de l'app (processus `llama-server`), du plus récemment
-/// servi au plus ancien.
+/// Moteur choisi pour un modèle installé que Colibrì sait servir (onglet
+/// Models des réglages, choix « Engine »).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ModelEngine {
+    /// Identifiant de la base locale.
+    pub model: String,
+    pub engine: Preference,
+}
+
+/// Modèles installés dont l'architecture est servie par Colibrì
+/// (`engine::colibri::families` : la table n'est pas recopiée dans la page),
+/// avec le moteur choisi pour chacun (« Auto » sans réglage), dans l'ordre
+/// de la base locale (du plus récent au plus ancien). Que le pack soit
+/// installé ou non : la page ne montre le choix qu'avec le pack.
+pub(crate) async fn model_engines_in(access: &Access) -> AppResult<Vec<ModelEngine>> {
+    let served: Vec<String> = crate::local_models::list(access.store(), access.data_dir())
+        .await?
+        .into_iter()
+        .filter(|model| {
+            model
+                .arch
+                .as_deref()
+                .and_then(crate::engine::colibri::families::family)
+                .is_some()
+        })
+        .map(|model| model.id)
+        .collect();
+    access
+        .store()
+        .call(move |connection| {
+            served
+                .into_iter()
+                .map(|model| {
+                    let engine = model_prefs::engine(connection, &model)?;
+                    Ok(ModelEngine { model, engine })
+                })
+                .collect()
+        })
+        .await
+}
+
+/// Voir [`model_engines_in`].
+#[tauri::command]
+pub async fn model_engines(access: State<'_, Access>) -> AppResult<Vec<ModelEngine>> {
+    model_engines_in(&access).await
+}
+
+/// Mémorise le moteur choisi pour `model`, puis décharge le modèle s'il est
+/// en mémoire et libre : il sera relancé par le bon moteur à la prochaine
+/// demande (le moteur est décidé au lancement). Un modèle qui sert une
+/// requête n'est pas coupé : il garde son moteur jusqu'à son prochain
+/// chargement.
+pub(crate) async fn set_model_engine_in(
+    access: &Access,
+    model: &str,
+    engine: Preference,
+) -> AppResult<()> {
+    let key = model.to_owned();
+    access
+        .store()
+        .call(move |connection| model_prefs::set_engine(connection, &key, engine))
+        .await?;
+    let working = crate::gpu::activity::hold();
+    access.engine().unload_idle(model).await;
+    drop(working);
+    Ok(())
+}
+
+/// Voir [`set_model_engine_in`]. Le chef de la carte graphique replanifie
+/// aussitôt (lien VS Code).
+#[tauri::command]
+pub async fn set_model_engine(
+    access: State<'_, Access>,
+    gpu: State<'_, crate::gpu::GpuChief>,
+    model: String,
+    engine: Preference,
+) -> AppResult<()> {
+    let set = set_model_engine_in(&access, &model, engine).await;
+    gpu.poke();
+    set
+}
+
+/// Modèles du moteur de l'app (processus `llama-server`, ou serveur de
+/// Colibrì), du plus récemment servi au plus ancien.
 #[tauri::command]
 pub async fn running_models(engine: State<'_, Engine>) -> AppResult<Vec<EngineRunningModel>> {
     Ok(engine.running())
@@ -441,6 +527,119 @@ mod tests {
             .unwrap();
         assert!(loaded.is_ok(), "{loaded:?}");
         assert!(bench.engine().running().is_empty());
+        bench.shutdown().await;
+    }
+
+    /// Choix « Engine » de l'onglet Models : seuls les modèles installés
+    /// d'une architecture que Colibrì sert sont listés (table du moteur),
+    /// chacun avec son moteur, « Auto » sans réglage.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_the_models_colibri_can_serve_offer_the_engine_choice() {
+        let served = "test/Served-GGUF:Q4_K_M";
+        let other = "test/Other-GGUF:Q4_K_M";
+        let bench = crate::llm::testing::FakeBench::new(&[(served, "simple"), (other, "simple")]);
+        // Le banc installe des `qwen3` (servis) : l'autre devient un `llama`.
+        bench
+            .store()
+            .blocking(move |c| {
+                Ok(c.execute(
+                    "UPDATE local_models SET arch = 'llama' WHERE id = ?1",
+                    [other],
+                )?)
+            })
+            .unwrap();
+        let listed = || async { model_engines_in(&bench.access).await.unwrap() };
+        assert_eq!(
+            listed().await,
+            [ModelEngine {
+                model: served.into(),
+                engine: Preference::Auto
+            }]
+        );
+        set_model_engine_in(&bench.access, served, Preference::Colibri)
+            .await
+            .unwrap();
+        assert_eq!(listed().await[0].engine, Preference::Colibri);
+        set_model_engine_in(&bench.access, served, Preference::Llama)
+            .await
+            .unwrap();
+        assert_eq!(listed().await[0].engine, Preference::Llama);
+        // Un nom invalide est refusé, rien n'est écrit.
+        assert!(matches!(
+            set_model_engine_in(&bench.access, " ", Preference::Llama).await,
+            Err(AppError::Invalid(_))
+        ));
+        assert_eq!(listed().await.len(), 1);
+        bench.shutdown().await;
+    }
+
+    /// Changer le moteur d'un modèle chargé le décharge (il sera relancé par
+    /// le bon moteur) ; un modèle qui sert une requête n'est pas coupé.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn changing_the_engine_of_a_loaded_model_unloads_it_unless_busy() {
+        let id = "test/Simple-GGUF:Q4_K_M";
+        let kept = "test/Kept-GGUF:Q4_K_M";
+        let bench = crate::llm::testing::FakeBench::new(&[(id, "simple"), (kept, "simple")]);
+        load_in_engine(&bench.access, id).await.unwrap();
+        load_in_engine(&bench.access, kept).await.unwrap();
+        assert_eq!(bench.engine().running().len(), 2);
+        set_model_engine_in(&bench.access, id, Preference::Llama)
+            .await
+            .unwrap();
+        // Lui seul part.
+        let running = bench.engine().running();
+        assert_eq!(running.len(), 1);
+        assert_eq!(running[0].id, kept);
+        // Tenu par une requête : gardé, la préférence est quand même écrite.
+        let lease = bench
+            .engine()
+            .ensure(kept, crate::engine::options::LoadOptions::default())
+            .await
+            .unwrap();
+        set_model_engine_in(&bench.access, kept, Preference::Colibri)
+            .await
+            .unwrap();
+        assert_eq!(bench.engine().running().len(), 1);
+        assert_eq!(
+            model_engines_in(&bench.access)
+                .await
+                .unwrap()
+                .iter()
+                .find(|each| each.model == kept)
+                .unwrap()
+                .engine,
+            Preference::Colibri
+        );
+        drop(lease);
+        bench.shutdown().await;
+    }
+
+    /// Le chemin entier avec le pack (faux Colibrì) : le réglage écrit par
+    /// la commande est lu au lancement suivant par le moteur.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_engine_chosen_in_the_settings_serves_the_next_load() {
+        use crate::engine::ServedBy;
+        let id = "test/Simple-GGUF:Q4_K_M";
+        let bench = crate::llm::testing::FakeBench::with_config(&[(id, "simple")], |config| {
+            crate::engine::colibri::serve_tests::fake_settings(config, false);
+        });
+        let served = || bench.engine().running()[0].served_by;
+        // Auto : un petit modèle reste à llama-server.
+        load_in_engine(&bench.access, id).await.unwrap();
+        assert_eq!(served(), ServedBy::LlamaCpp);
+        set_model_engine_in(&bench.access, id, Preference::Colibri)
+            .await
+            .unwrap();
+        assert!(bench.engine().running().is_empty());
+        load_in_engine(&bench.access, id).await.unwrap();
+        assert_eq!(served(), ServedBy::Colibri);
+        set_model_engine_in(&bench.access, id, Preference::Llama)
+            .await
+            .unwrap();
+        assert!(bench.engine().running().is_empty());
+        load_in_engine(&bench.access, id).await.unwrap();
+        assert_eq!(served(), ServedBy::LlamaCpp);
         bench.shutdown().await;
     }
 

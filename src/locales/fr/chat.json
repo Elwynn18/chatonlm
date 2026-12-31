@@ -54,7 +54,8 @@
   "messages": {
     "edit": "modifier",
     "error": "Erreur",
-    "loadingModel": "Chargement du modèle…"
+    "loadingModel": "Chargement du modèle…",
+    "loadingSlowDisk": "Ce modèle est plus gros que la mémoire et votre dossier des modèles n'est pas sur un SSD NVMe : il sera très lent."
   },
   "slowModel": "Réponses plus lentes : {percent} de {model} tourne sur le processeur (mémoire graphique insuffisante)",
   "slowModelFallback": "Réponses plus lentes : {model} tourne sur le processeur (la carte graphique n'a pas pu le faire tourner)",

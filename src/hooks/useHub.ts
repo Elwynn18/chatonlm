@@ -116,6 +116,37 @@ export function useHubRepo(id: string) {
   });
 }
 
+/**
+ * Précise la mémoire de la version choisie d'une fiche quand le moteur la
+ * dit à préciser (`refinable` : version découpée d'une architecture dont un
+ * tenseur est lu sur le disque à la demande) : la fiche est redemandée pour
+ * cette version, et sa réponse (cette version précisée, et celles qui
+ * l'étaient déjà) remplace la fiche affichée. Une fois par version : après
+ * la réponse, la version n'est plus à préciser ; en cas d'échec, elle garde
+ * son estimation prudente (pas de nouvel essai tant que la fiche vit).
+ */
+export function useHubVersionMemory(
+  id: string,
+  version: { label: string; refinable: boolean } | null,
+) {
+  const machine = useMachine();
+  const queryClient = useQueryClient();
+  const label = version?.label ?? null;
+  useQuery({
+    queryKey: ["hub", "repo", machine, id, "version", label],
+    queryFn: async () => {
+      const result = await hubRepo(id, label ?? undefined);
+      if (result.repo) {
+        queryClient.setQueryData(["hub", "repo", machine, id], result);
+      }
+      return result;
+    },
+    enabled: machine !== null && version?.refinable === true,
+    staleTime: Infinity,
+    retry: false,
+  });
+}
+
 /** Préfixe des README d'un dépôt (toutes révisions). */
 export function hubReadmeKey(id: string) {
   return ["hub", "readme", id] as const;

@@ -141,6 +141,8 @@
       "use": "Usar Colibrì",
       "active": "Activado: los modelos más grandes que la memoria pueden ejecutarse con Colibrì.",
       "off": "Desactivado: no se usa Colibrì.",
+      "sessionFailure": "Colibrì no pudo iniciarse durante esta sesión ({model}): {detail}",
+      "sessionFailureHint": "El motor integrado ejecuta estos modelos hasta que ChatonLM se reinicie, o hasta que Colibrì se desactive y se vuelva a activar.",
       "installed": "Versión {version} instalada ({size}).",
       "remove": "Quitar",
       "errors": {
@@ -282,7 +284,7 @@
   "models": {
     "keepAlive": {
       "label": "Mantener los modelos cargados",
-      "description": "Cuánto tiempo permanece un modelo en memoria después de su último uso. Por defecto: 5 minutos.",
+      "description": "Cuánto tiempo permanece un modelo en memoria después de su último uso. Por defecto: 5 minutos. Un modelo más grande que la memoria del equipo se mantiene 30 minutos por defecto.",
       "default": "Por defecto",
       "minutes": {
         "one": "{count} min",
@@ -308,6 +310,17 @@
       "description": "Se envía al modelo al principio de cada chat, incluidos los mensajes de voz y los bots de Easy Link, y nunca aparece en el chat. Ocupa el lugar del prompt del sistema integrado en el modelo. Déjalo vacío para no enviar ninguno.",
       "placeholder": "Por ejemplo: Responde en español, de forma breve y sencilla.",
       "clear": "Borrar"
+    },
+    "engine": {
+      "title": "Motor",
+      "description": "Auto solo usa Colibrì cuando el modelo no cabe en memoria.",
+      "reload": "Cambiar el motor de un modelo cargado lo libera; se vuelve a cargar la próxima vez que lo uses.",
+      "label": "Motor de {model}",
+      "auto": "Auto",
+      "llama": "llama.cpp",
+      "colibri": "Colibrì",
+      "saveError": "No se pudo cambiar el motor de {model}: {message}",
+      "reachError": "No se pudo leer el motor de cada modelo: {message}"
     },
     "vram": {
       "label": "VRAM",
@@ -343,6 +356,8 @@
       "unloadAll": "Liberar todos",
       "unload": "Liberar",
       "unloading": "Liberando…",
+      "colibri": "Colibrì",
+      "colibriHint": "Colibrì ejecuta este modelo.",
       "processor": {
         "gpu": "{percent} GPU",
         "cpu": "{percent} CPU",

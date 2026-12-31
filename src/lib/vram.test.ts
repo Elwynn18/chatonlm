@@ -121,6 +121,25 @@ describe("vramView", () => {
     expect(
       vramView(machine([8, null]), [allOnCard, loading, split]),
     ).toMatchObject({ spilled: 2 * GIB });
+    // Servi par Colibrì : aucune couche connue, donc rien de « débordé »
+    // (ses experts sont lus sur le disque, pas gardés en mémoire vive) ;
+    // sans VRAM mesurée il n'a pas de part sur la jauge, avec il en a une.
+    const colibri = runningModel("colibri", {
+      servedBy: "colibri",
+      sizeBytes: 47 * GIB,
+      vramBytes: 0,
+      gpuLayers: null,
+      totalLayers: null,
+    });
+    const unmeasured = vramView(machine([24, 20]), [colibri]);
+    expect(unmeasured).toMatchObject({ models: [], spilled: 0 });
+    const measured = vramView(machine([24, 2]), [
+      { ...colibri, vramBytes: 20 * GIB },
+    ]);
+    expect(measured).toMatchObject({
+      models: [{ name: "colibri", index: 0, bytes: 20 * GIB }],
+      spilled: 0,
+    });
     // Réservé au-delà de la carte (pilote qui déborde en mémoire partagée).
     expect(
       vramView(machine([4, null]), [

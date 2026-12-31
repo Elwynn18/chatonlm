@@ -867,3 +867,22 @@ async fn contract_synthesis_with_a_small_model() {
     assert_eq!(saved.markdown, last.markdown);
     bench.shutdown().await;
 }
+
+/// Modèle servi par Colibrì (il ne sert que la conversation) : la page
+/// reçoit la phrase du moteur, entière, dans l'échec de la synthèse.
+#[test]
+fn a_model_that_only_answers_conversations_says_so_on_the_page() {
+    let reason = crate::i18n::t!("llm.conversationOnly");
+    let stop = engine_failure(
+        "a/b:Q4_K_M",
+        &LlmError::ConversationOnly,
+        &CancellationToken::new(),
+    );
+    assert_eq!(
+        stop,
+        Stop::Failed(
+            SynthesisErrorCode::Failed,
+            crate::i18n::t!("synthesis.failed", detail = &reason)
+        )
+    );
+}

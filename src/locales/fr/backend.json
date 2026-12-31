@@ -538,7 +538,7 @@
     "remoteLimit": "{provider} indique que votre limite d'utilisation est atteinte.",
     "remoteUnreachable": "{provider} est injoignable pour le moment. Vérifiez votre connexion à Internet, ou réessayez plus tard.",
     "cancelled": "la requête a été arrêtée",
-    "conversationOnly": "Ce modèle est plus gros que la mémoire de l'ordinateur : le pack Colibrì le fait tourner, et il ne répond qu'aux conversations. Choisissez un autre modèle pour cela.",
+    "conversationOnly": "Le pack Colibrì fait tourner ce modèle, et il ne répond qu'aux conversations. Choisissez un autre modèle pour cela.",
     "inference": {
       "loading": "le modèle est encore en cours de chargement",
       "modelNotFound": "le moteur de texte ne connaît pas ce modèle",

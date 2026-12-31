@@ -15,7 +15,8 @@
  * Retry and Generate without web search (the last message sent again, as an
  * edit, with or without web search); the reply
  * being written says when its model is loaded into memory ("Loading
- * model...", see MessageList.tsx); the replies of a conversation have
+ * model...", see MessageList.tsx, with a notice when the model is read from a
+ * slow disk); the replies of a conversation have
  * ChatonLM's own "Read aloud" button (the list gets the conversation id);
  * the sentences of ChatonLM's own voice mode are sent like messages, with
  * `voice` (a reply still being written is stopped first, then the sentence
@@ -67,6 +68,7 @@ import { EphemeralBanner } from "@/components/EphemeralBanner";
 import { compactStreamId, useManualCompacting } from "@/hooks/useCompactChat";
 import { ErrorMessage } from "@/components/ErrorMessage";
 import { LoopErrorActions } from "@/components/LoopErrorActions";
+import { SlowDiskNotice } from "@/components/SlowDiskNotice";
 import { MessageList } from "@/components/MessageList";
 import { RuminationBanner } from "@/components/RuminationBanner";
 import { EngineErrorActions } from "@/components/EngineErrorActions";
@@ -413,6 +415,7 @@ function ChatView({ chatId }: { chatId: string }) {
           isStreaming={isStreaming}
           download={active?.download ?? null}
           loading={active?.loading ?? false}
+          loadingNotice={<SlowDiskNotice />}
           compacting={autoCompacting}
           compactions={compactions}
           error={error?.message ?? null}

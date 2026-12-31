@@ -89,6 +89,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0050_workshop.sql"),
     include_str!("../../migrations/0051_workshop_folder_named.sql"),
     include_str!("../../migrations/0052_workshop_sources.sql"),
+    include_str!("../../migrations/0053_model_engine.sql"),
 ];
 
 /// Heure courante en millisecondes depuis l'époque Unix.
@@ -647,6 +648,58 @@ mod tests {
                 .blocking(|c| model_prefs::always_thinks(c, "lfm"))
                 .unwrap()
         );
+    }
+
+    /// Base d'avant le choix du moteur par modèle (schéma 52) : la migration
+    /// 0053 refait `model_prefs` (raisonnement devenu facultatif, moteur
+    /// « auto ») en gardant chaque réglage du raisonnement.
+    #[test]
+    fn a_version_52_database_gains_the_engine_of_each_model() {
+        use crate::engine::colibri::route::Preference;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chatonlm.sqlite");
+        let connection = Connection::open(&path).unwrap();
+        for sql in &MIGRATIONS[..52] {
+            connection.execute_batch(sql).unwrap();
+        }
+        connection.pragma_update(None, "user_version", 52).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO model_prefs (model, think) VALUES ('a/b:Q4_K_M', 'false');
+                 INSERT INTO model_prefs (model, think) VALUES ('gpt-oss:20b', '\"high\"');",
+            )
+            .unwrap();
+        // Avant : une préférence sans raisonnement était impossible.
+        assert!(
+            connection
+                .execute("INSERT INTO model_prefs (model) VALUES ('c/d:Q8_0')", [])
+                .is_err()
+        );
+        drop(connection);
+
+        let store = Store::open(&path).unwrap();
+        assert_eq!(version(&store), MIGRATIONS.len() as i64);
+        let think = |model: &'static str| store.blocking(move |c| model_prefs::think(c, model));
+        let engine = |model: &'static str| store.blocking(move |c| model_prefs::engine(c, model));
+        assert_eq!(
+            think("a/b:Q4_K_M").unwrap(),
+            Some(crate::chat::stream::Think::Enabled(false))
+        );
+        assert_eq!(
+            think("gpt-oss:20b").unwrap(),
+            Some(crate::chat::stream::Think::Level("high".into()))
+        );
+        assert_eq!(engine("a/b:Q4_K_M").unwrap(), Preference::Auto);
+        let rows: i64 = store
+            .blocking(|c| Ok(c.query_row("SELECT COUNT(*) FROM model_prefs", [], |r| r.get(0))?))
+            .unwrap();
+        assert_eq!(rows, 2);
+        // Après : le moteur seul, puis le raisonnement de ce même modèle.
+        store
+            .blocking(|c| model_prefs::set_engine(c, "c/d:Q8_0", Preference::Colibri))
+            .unwrap();
+        assert_eq!(engine("c/d:Q8_0").unwrap(), Preference::Colibri);
+        assert_eq!(think("c/d:Q8_0").unwrap(), None);
     }
 
     /// Base laissée par l'étape 7 (schéma 2) : la migration 0003 ajoute les

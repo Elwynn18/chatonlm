@@ -211,11 +211,13 @@ export function machineHint(t: TFunction, hardware: HubHardware): string {
         t("hub.machine.hint.estimates", { context }),
         t("hub.machine.hint.fitsGpu"),
         t("hub.machine.hint.partial"),
+        t("hub.machine.hint.disk"),
         t("hub.machine.hint.tooLarge"),
       ].join("\n")
     : [
         t("hub.machine.hint.estimatesCpu", { context }),
         t("hub.machine.hint.fitsMemory"),
+        t("hub.machine.hint.disk"),
         t("hub.machine.hint.tooLarge"),
       ].join("\n");
 }

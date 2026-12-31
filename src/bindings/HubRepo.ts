@@ -29,4 +29,10 @@ contextUsed: number | null,
 /**
  * Autres dépôts du même modèle de base (publieurs de confiance).
  */
-otherSources: Array<string>, };
+otherSources: Array<string>, 
+/**
+ * L'architecture du dépôt est servie par le pack Colibrì
+ * (`engine::colibri::families`) : invitation de la fiche pour une
+ * version « lue sur le disque ».
+ */
+colibri: boolean, };

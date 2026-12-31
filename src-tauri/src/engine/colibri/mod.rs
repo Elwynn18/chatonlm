@@ -31,7 +31,8 @@
 //! Exécution (contrat 119 § 2 et 3), à partir de [`Pack::runtime`] :
 //! - [`families`] : architectures GGUF servies par la version épinglée ;
 //!   [`route`] : la règle « ce modèle va à Colibrì » (pack utilisable,
-//!   architecture servie, modèle plus gros que la mémoire) ;
+//!   architecture servie, mélange d'experts plus gros que la mémoire, ou
+//!   réglage « Moteur » du modèle) ;
 //! - [`import`] : un GGUF devient un dossier de modèle de Colibrì sous
 //!   `<données>/engine/colibri/models/<clé>/` (refait si le fichier a
 //!   bougé ou changé) ;

@@ -28,7 +28,9 @@
  * the model is being loaded into memory, the place of the waiting dots (same
  * 750 ms delay) shows "Loading model..." instead (LoadingModel.tsx), then the
  * dots again once it is loaded, inside a status region present for the whole
- * reply (announced by screen readers); texts translated into English, Spanish
+ * reply (announced by screen readers), with ChatonLM's own notice under it
+ * when the model is larger than the memory and read from a disk that is not
+ * an NVMe SSD; texts translated into English, Spanish
  * and French (src/i18n); ChatonLM's own "Read aloud" button next to Copy, in
  * the conversations of the app only (chatId given; ReadAloudButton.tsx), also
  * shown as "Stop reading" under a reply being written or a tool turn while it
@@ -111,6 +113,7 @@ export function MessageList({
   isStreaming,
   download = null,
   loading = false,
+  loadingNotice = null,
   compacting = false,
   compactions = NO_COMPACTIONS,
   error,
@@ -131,6 +134,11 @@ export function MessageList({
   download?: DownloadProgress | null;
   /** Modèle en cours de chargement en mémoire par la réponse en cours. */
   loading?: boolean;
+  /**
+   * Avis montré sous « Loading model... », le temps du chargement (modèle lu
+   * sur un disque lent : SlowDiskNotice.tsx).
+   */
+  loadingNotice?: ReactNode;
   /** Compactage automatique en cours par la réponse en cours. */
   compacting?: boolean;
   /** Compactages de la conversation, par id croissant. */
@@ -257,7 +265,7 @@ export function MessageList({
             (compacting ? (
               <CompactingConversation />
             ) : (
-              loading && <LoadingModel />
+              loading && <LoadingModel notice={loadingNotice} />
             ))}
         </div>
       )}

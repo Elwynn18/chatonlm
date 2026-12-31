@@ -150,6 +150,8 @@ export function runningModel(
     notice: null,
     cpuOnly: false,
     paramsLabel: "1B",
+    servedBy: "llamaCpp",
+    slowDisk: null,
     ...fields,
   };
 }

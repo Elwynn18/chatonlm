@@ -11,12 +11,15 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import type { ColibriStatus } from "@/bindings/ColibriStatus";
 import type { Settings } from "@/bindings/Settings";
 import { hubInstalledKey } from "@/hooks/useHub";
 import { modelsKey } from "@/hooks/useModels";
 import { settingsKey } from "@/hooks/useSettings";
 import { GIB } from "@/test/hub";
-import { renderHub } from "@/test/renderHub";
+import { untranslatedTexts, usePseudoLanguage } from "@/test/i18n";
+import { setLanguage } from "@/i18n";
+import { type HubSetup, renderHub } from "@/test/renderHub";
 
 configure({ asyncUtilTimeout: 5000 });
 vi.setConfig({ testTimeout: 30_000 });
@@ -214,6 +217,231 @@ describe("Model page", () => {
         expect(simulator.callsTo("engine_models_dir")).toHaveLength(1),
       );
       expect(screen.queryByTestId("disk-not-nvme")).toBeNull();
+    });
+
+    describe("Colibrì", () => {
+      /** Dépôt d'une architecture que Colibrì sert, état du pack retouché. */
+      const withColibri =
+        (
+          pack: Partial<ColibriStatus>,
+        ): NonNullable<Parameters<typeof renderHub>[1]> =>
+        (setup) => {
+          withMoe(setup);
+          setup.hub.catalog.at(-1)!.colibri = true;
+          Object.assign(setup.backend.engine.colibri, {
+            supported: true,
+            ...pack,
+          });
+        };
+      const notice = () => screen.findByTestId("colibri-notice");
+
+      it("invites to install the pack, with a link to the settings of the engine", async () => {
+        const { app } = renderHub(MOE, withColibri({ phase: "absent" }));
+        await page();
+        const line = await notice();
+        expect(line.dataset.state).toBe("absent");
+        expect(line.textContent).toBe(
+          "The optional Colibrì engine runs models like this one much faster. Install in Settings",
+        );
+        // Dans le bloc « lu sur le disque », après son explication.
+        expect(screen.getByTestId("disk-notice").lastElementChild).toBe(line);
+        await userEvent.click(
+          within(line).getByRole("link", { name: "Install in Settings" }),
+        );
+        // Réglages › General : la ligne « Engine » et sa section Colibrì.
+        await waitFor(() =>
+          expect(app.router.state.location.pathname).toBe("/settings"),
+        );
+        expect(app.router.state.location.search).toEqual({
+          section: "general",
+        });
+        await screen.findByTestId("engine-colibri");
+      });
+
+      it("says that Colibrì will run the model once the pack is installed and on", async () => {
+        renderHub(
+          MOE,
+          withColibri({ phase: "installed", enabled: true, active: true }),
+        );
+        await page();
+        const line = await notice();
+        expect(line.dataset.state).toBe("active");
+        expect(line.textContent).toBe("Colibrì will run this model.");
+        expect(within(line).queryByRole("link")).toBeNull();
+      });
+
+      it("says when the pack is installed but turned off", async () => {
+        renderHub(
+          MOE,
+          withColibri({ phase: "installed", enabled: false, active: false }),
+        );
+        await page();
+        const line = await notice();
+        expect(line.dataset.state).toBe("off");
+        expect(line.textContent).toBe(
+          "The Colibrì engine is installed but turned off. Turn it on in Settings",
+        );
+        expect(
+          within(line).getByRole("link", { name: "Turn it on in Settings" }),
+        ).toBeTruthy();
+      });
+
+      it("says nothing on a system without a pack", async () => {
+        const { simulator } = renderHub(MOE, (setup) => {
+          withColibri({})(setup);
+          setup.backend.engine.colibri.supported = false;
+        });
+        await page();
+        await screen.findByTestId("disk-notice");
+        await waitFor(() =>
+          expect(simulator.callsTo("colibri_status")).toHaveLength(1),
+        );
+        expect(screen.queryByTestId("colibri-notice")).toBeNull();
+      });
+
+      it("says nothing for an architecture Colibrì does not run, without reading the pack", async () => {
+        // Même version lue sur le disque, pack installé : rien pour ce dépôt.
+        const { simulator } = renderHub(MOE, (setup) => {
+          withMoe(setup);
+          Object.assign(setup.backend.engine.colibri, {
+            supported: true,
+            phase: "installed",
+          });
+        });
+        await page();
+        await screen.findByTestId("disk-notice");
+        expect(screen.queryByTestId("colibri-notice")).toBeNull();
+        expect(simulator.callsTo("colibri_status")).toHaveLength(0);
+      });
+
+      it("says nothing for a version that is not read from disk", async () => {
+        renderHub(MOE, withColibri({ phase: "absent" }));
+        await page();
+        await notice();
+        await userEvent.click(
+          screen.getByRole("button", { name: /^Show all \d+ versions$/ }),
+        );
+        await userEvent.click(
+          radios().find((radio) => radio.value === "Q6_K")!,
+        );
+        expect(screen.queryByTestId("colibri-notice")).toBeNull();
+      });
+
+      it.each([
+        ["absent", { phase: "absent" }],
+        ["active", { phase: "installed", enabled: true, active: true }],
+        ["off", { phase: "installed", enabled: false, active: false }],
+      ] as const)("is written from the catalogs (%s)", async (state, pack) => {
+        renderHub(MOE, withColibri(pack));
+        await page();
+        expect((await notice()).dataset.state).toBe(state);
+        usePseudoLanguage();
+        await waitFor(() =>
+          expect(screen.getByTestId("colibri-notice").textContent).toMatch(
+            /^⟦/,
+          ),
+        );
+        expect(
+          untranslatedTexts(screen.getByTestId("disk-notice"), []),
+        ).toEqual([]);
+      });
+
+      it("speaks French and Spanish", async () => {
+        const { backend } = renderHub(MOE, withColibri({ phase: "absent" }));
+        await page();
+        const line = await notice();
+        const speak = (lang: "fr" | "es") => {
+          Object.assign(backend.settings, {
+            language: lang,
+            effectiveLanguage: lang,
+          });
+          act(() => setLanguage(lang));
+        };
+        speak("fr");
+        expect(line.textContent).toBe(
+          "Le moteur facultatif Colibrì fait tourner les modèles comme celui-ci beaucoup plus vite. Installer dans les Réglages",
+        );
+        speak("es");
+        expect(line.textContent).toBe(
+          "El motor opcional Colibrì ejecuta modelos como este mucho más rápido. Instalar en Configuración",
+        );
+      });
+    });
+
+    describe("a tensor read on demand", () => {
+      /**
+       * Table de 40 Gio lue à la demande dans Q4_K_M et Q6_K : sans elle,
+       * Q4_K_M (68 Gio) tient dans la carte et la RAM, et Q6_K (92 Gio)
+       * passe sous le double de la mémoire.
+       */
+      const withTable: Parameters<typeof renderHub>[1] = (setup) => {
+        withMoe(setup);
+        setup.hub.catalog.at(-1)!.onDemand = {
+          Q4_K_M: 40 * GIB,
+          Q6_K: 40 * GIB,
+        };
+      };
+      const fitOf = (value: string) =>
+        label(value).querySelector("[data-fit]")?.textContent;
+      const versionsAsked = (simulator: HubSetup["simulator"]) =>
+        simulator.callsTo("hub_repo").map((args) => args.version);
+
+      it("is taken out of the memory of the version chosen, asked once to the engine", async () => {
+        const { simulator } = renderHub(MOE, withTable);
+        await page();
+        // Fiche lue sans version : le moteur précise la conseillée (Q4_K_M),
+        // qui n'est donc plus à préciser.
+        await waitFor(() => expect(fitOf("Q4_K_M")).toBe("Runs partly on CPU"));
+        expect(versionsAsked(simulator)).toEqual([null]);
+        await userEvent.click(
+          screen.getByRole("button", { name: /^Show all \d+ versions$/ }),
+        );
+        // Q6_K : table encore comptée, « trop gros » tant qu'on ne la choisit
+        // pas.
+        expect(fitOf("Q6_K")).toBe("Too large");
+        await userEvent.click(
+          radios().find((radio) => radio.value === "Q6_K")!,
+        );
+        await waitFor(() => expect(fitOf("Q6_K")).toBe("Read from disk"));
+        expect(versionsAsked(simulator)).toEqual([null, "Q6_K"]);
+        // La version déjà précisée le reste, et le choix n'a pas bougé.
+        expect(fitOf("Q4_K_M")).toBe("Runs partly on CPU");
+        expect(checked()).toBe("Q6_K");
+        await screen.findByTestId("disk-notice");
+        // Revenir sur une version précisée, ou en choisir une sans table, ne
+        // redemande rien.
+        await userEvent.click(
+          radios().find((radio) => radio.value === "Q4_K_M")!,
+        );
+        await userEvent.click(
+          radios().find((radio) => radio.value === "Q2_K")!,
+        );
+        await userEvent.click(
+          radios().find((radio) => radio.value === "Q6_K")!,
+        );
+        expect(versionsAsked(simulator)).toEqual([null, "Q6_K"]);
+      });
+
+      it("keeps the careful estimate when the engine can't look, without asking in a loop", async () => {
+        const { simulator, hub } = renderHub(MOE, withTable);
+        await page();
+        await waitFor(() => expect(fitOf("Q4_K_M")).toBe("Runs partly on CPU"));
+        await userEvent.click(
+          screen.getByRole("button", { name: /^Show all \d+ versions$/ }),
+        );
+        hub.failures.set("hub_repo", { kind: "internal", message: "boom" });
+        await userEvent.click(
+          radios().find((radio) => radio.value === "Q6_K")!,
+        );
+        await waitFor(() =>
+          expect(versionsAsked(simulator)).toEqual([null, "Q6_K"]),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(versionsAsked(simulator)).toEqual([null, "Q6_K"]);
+        // La fiche reste affichée, avec l'estimation prudente.
+        expect(fitOf("Q6_K")).toBe("Too large");
+        expect(checked()).toBe("Q6_K");
+      });
     });
 
     it("a model that fits never reads the models folder", async () => {

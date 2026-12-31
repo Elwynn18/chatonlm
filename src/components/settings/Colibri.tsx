@@ -9,27 +9,36 @@
 // « Use Colibrì », version et taille, « Remove ». Les échecs arrivent par
 // code (`ColibriError`), traduits ici ; le détail technique du moteur est
 // montré à part, tel quel. État suivi par l'événement `engine-colibri`.
+// Sous le pack installé : les modèles que Colibrì n'a pas pu lancer pendant
+// cette session (servis depuis par le moteur intégré), chacun avec le détail
+// technique du moteur, montré tel quel et jamais comparé ; relus à chaque
+// changement des modèles du moteur (événement `engine-models`, émis au
+// repli) et de l'état du pack (réactivé ou retiré : la liste est vidée).
 // Rien n'est montré sur un système sans pack.
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import type { ColibriError } from "@/bindings/ColibriError";
+import type { ColibriFailure } from "@/bindings/ColibriFailure";
 import type { ColibriStatus } from "@/bindings/ColibriStatus";
 import { BUTTON, ERROR, MUTED } from "@/components/settings/engineStyles";
 import { Switch } from "@/components/settings/Row";
 import { type TFunction, useT } from "@/i18n";
 import { formatBytes, formatPercent } from "@/i18n/format";
-import { colibriStatusKey } from "@/lib/engine";
+import { colibriFailuresKey, colibriStatusKey } from "@/lib/engine";
 import {
   colibriCancel,
+  colibriFailures,
   colibriInstall,
   colibriRemove,
   colibriSetEnabled,
   colibriStatus,
   errorMessage,
   listenColibriStatus,
+  listenEngineModels,
   openExternal,
 } from "@/lib/ipc";
+import { shortModelName } from "@/lib/modelNames";
 
 const LINK =
   "mt-1 text-sm font-medium text-accent-fg underline underline-offset-2";
@@ -62,25 +71,32 @@ function colibriErrorText(
   }
 }
 
-/** Suit l'état du pack (événement `engine-colibri`) dans le cache. */
+/**
+ * Suit l'état du pack (événement `engine-colibri`) dans le cache, et fait
+ * relire les échecs de la session quand il change ou quand la liste des
+ * modèles du moteur change (un repli sur le moteur intégré l'annonce).
+ */
 function useColibriEvents() {
   const queryClient = useQueryClient();
   useEffect(() => {
     let active = true;
-    let stop: (() => void) | null = null;
+    const stops: (() => void)[] = [];
+    const keep = (unlisten: () => void) => {
+      if (active) stops.push(unlisten);
+      else unlisten();
+    };
+    const failed = (error: unknown) =>
+      console.error("Failed to listen for the Colibrì pack:", error);
+    const reread = () =>
+      void queryClient.invalidateQueries({ queryKey: colibriFailuresKey });
     listenColibriStatus((status) => {
       queryClient.setQueryData(colibriStatusKey, status);
-    }).then(
-      (unlisten) => {
-        if (active) stop = unlisten;
-        else unlisten();
-      },
-      (error: unknown) =>
-        console.error("Failed to listen for the Colibrì pack:", error),
-    );
+      reread();
+    }).then(keep, failed);
+    listenEngineModels(reread).then(keep, failed);
     return () => {
       active = false;
-      stop?.();
+      for (const stop of stops) stop();
     };
   }, [queryClient]);
 }
@@ -117,7 +133,46 @@ export function ColibriSection() {
         {t("settings.engine.colibri.title")}
       </h3>
       <ColibriBody status={status} />
+      <SessionFailures />
     </section>
+  );
+}
+
+/**
+ * Modèles que Colibrì n'a pas pu lancer pendant cette session, avec le
+ * détail technique du moteur (son code si le détail manque) ; rien sans
+ * échec, ni tant que la liste n'est pas lue (une lecture en échec ne montre
+ * rien : l'état du pack dit déjà ses propres pannes).
+ */
+function SessionFailures() {
+  const t = useT();
+  const { data } = useQuery({
+    queryKey: colibriFailuresKey,
+    queryFn: colibriFailures,
+    retry: false,
+  });
+  if (!data || data.length === 0) return null;
+  return (
+    <div data-testid="engine-colibri-failures" className="mt-2">
+      <ul className="space-y-1">
+        {data.map((failure: ColibriFailure) => (
+          <li
+            key={failure.model}
+            data-testid="engine-colibri-failure"
+            data-model={failure.model}
+            className="text-xs break-words text-neutral-600 dark:text-neutral-300"
+          >
+            {t("settings.engine.colibri.sessionFailure", {
+              model: shortModelName(failure.model),
+              detail: failure.detail === "" ? failure.code : failure.detail,
+            })}
+          </li>
+        ))}
+      </ul>
+      <p className="mt-1 text-xs text-neutral-600 dark:text-neutral-300">
+        {t("settings.engine.colibri.sessionFailureHint")}
+      </p>
+    </div>
   );
 }
 

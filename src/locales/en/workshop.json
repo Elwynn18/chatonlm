@@ -573,6 +573,7 @@
     "noModel": "No model is installed.",
     "modelNotFound": "The project's model is no longer installed.",
     "remoteOff": "The project's model is a cloud model, and cloud models are turned off.",
+    "conversationOnly": "The project's model only answers conversations (the Colibrì engine runs it). Choose another model.",
     "contextTooSmall": "The model can't hold enough context for a project.",
     "contextExceeded": "The model ran out of context.",
     "unreadable": "The model's answers stayed unreadable.",

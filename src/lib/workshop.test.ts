@@ -117,6 +117,10 @@ describe("workshop logic", () => {
     expect(errorKey("crashed")).toBe("workshop.errors.engine");
     expect(errorKey("timeout")).toBe("workshop.errors.connection");
     expect(errorKey("remoteKey")).toBe("workshop.errors.account");
+    // Modèle servi par Colibrì : sa propre phrase, jamais le texte commun.
+    expect(errorKey("conversationOnly")).toBe(
+      "workshop.errors.conversationOnly",
+    );
     expect(errorKey("somethingNew")).toBe("workshop.errors.unknown");
     expect(errorKey(null)).toBe("workshop.errors.unknown");
     expect(warningKey("lengthCapped")).toBe("workshop.warnings.lengthCapped");

@@ -502,6 +502,23 @@ impl Visible {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Modèle servi par Colibrì (il ne sert que la conversation) : la page
+    /// reçoit la phrase du moteur, entière, dans l'échec du cours ; pas une
+    /// erreur passagère (aucun nouvel essai).
+    #[test]
+    fn a_model_that_only_answers_conversations_says_so_on_the_page() {
+        let reason = t!("llm.conversationOnly");
+        let failure = failure(&LlmError::ConversationOnly, "a/b:Q4_K_M");
+        assert!(!failure.transient);
+        assert_eq!(
+            failure.stop,
+            Stop::Failed(error(
+                StudyErrorCode::Failed,
+                t!("study.failed", detail = &reason)
+            ))
+        );
+    }
     use crate::engine::ModelState;
 
     fn running(id: &str, state: ModelState, ctx: u32, cpu_only: bool) -> RunningModel {
@@ -521,6 +538,7 @@ mod tests {
             cpu_only,
             params_label: None,
             served_by: crate::engine::ServedBy::LlamaCpp,
+            slow_disk: None,
         }
     }
 

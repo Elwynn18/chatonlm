@@ -1,12 +1,15 @@
 //! Préférences mémorisées par modèle (table `model_prefs`) : le dernier réglage
 //! du raisonnement (bouton Think), retrouvé en revenant au modèle. Écart à
-//! l'officiel, qui repart du défaut du modèle à chaque fois. Aussi ce qu'on a
+//! l'officiel, qui repart du défaut du modèle à chaque fois. Aussi le moteur
+//! choisi pour le modèle (colonne `engine`, migration 0053 : Auto, llama.cpp
+//! ou Colibrì, onglet Models des réglages), et ce qu'on a
 //! observé d'un modèle (table `model_traits`) : il raisonne même avec
 //! `think: false`.
 
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::chat::stream::Think;
+use crate::engine::colibri::route::Preference;
 use crate::error::{AppError, AppResult};
 use crate::llm::ids::legacy_key;
 
@@ -22,7 +25,8 @@ const LEVEL_LEN: usize = 64;
 /// qui n'est plus permis.
 pub fn think(connection: &Connection, model: &str) -> AppResult<Option<Think>> {
     let key = key(model)?;
-    let stored: Option<String> = connection
+    // Ligne absente, ou ligne sans réglage du raisonnement (moteur seul).
+    let stored: Option<Option<String>> = connection
         .query_row(
             "SELECT think FROM model_prefs WHERE model = ?1",
             params![key],
@@ -30,6 +34,7 @@ pub fn think(connection: &Connection, model: &str) -> AppResult<Option<Think>> {
         )
         .optional()?;
     stored
+        .flatten()
         .map(|json| {
             serde_json::from_str(&json).map_err(|error| {
                 AppError::Internal(format!("unreadable think preference for {key}: {error}"))
@@ -55,6 +60,34 @@ pub fn set_think(connection: &Connection, model: &str, think: &Think) -> AppResu
         "INSERT INTO model_prefs (model, think) VALUES (?1, ?2)
          ON CONFLICT (model) DO UPDATE SET think = excluded.think",
         params![key, json],
+    )?;
+    Ok(())
+}
+
+/// Moteur choisi pour ce modèle ; rien de mémorisé : [`Preference::Auto`].
+pub fn engine(connection: &Connection, model: &str) -> AppResult<Preference> {
+    let key = key(model)?;
+    let stored: Option<String> = connection
+        .query_row(
+            "SELECT engine FROM model_prefs WHERE model = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(stored
+        .as_deref()
+        .and_then(Preference::from_stored)
+        .unwrap_or_default())
+}
+
+/// Mémorise le moteur choisi pour ce modèle, sans toucher à son réglage du
+/// raisonnement.
+pub fn set_engine(connection: &Connection, model: &str, engine: Preference) -> AppResult<()> {
+    let key = key(model)?;
+    connection.execute(
+        "INSERT INTO model_prefs (model, engine) VALUES (?1, ?2)
+         ON CONFLICT (model) DO UPDATE SET engine = excluded.engine",
+        params![key, engine.stored()],
     )?;
     Ok(())
 }
@@ -223,6 +256,52 @@ mod tests {
             );
         }
         assert_eq!(get(&store, "gpt-oss:20b").unwrap(), None);
+    }
+
+    /// Le moteur choisi : « Auto » sans rien de mémorisé, gardé par modèle
+    /// (même modèle sous `:latest`), sans toucher au raisonnement, que la
+    /// ligne existe déjà ou non.
+    #[test]
+    fn each_model_keeps_its_engine() {
+        let store = Store::open_in_memory().unwrap();
+        let engine_of = |model: &'static str| store.blocking(move |c| engine(c, model)).unwrap();
+        let choose = |model: &'static str, value: Preference| {
+            store.blocking(move |c| set_engine(c, model, value))
+        };
+        assert_eq!(engine_of("a/b:Q4_K_M"), Preference::Auto);
+        // Sans ligne : la préférence crée la sienne, sans raisonnement.
+        choose("a/b:Q4_K_M", Preference::Colibri).unwrap();
+        assert_eq!(engine_of("a/b:Q4_K_M"), Preference::Colibri);
+        assert_eq!(get(&store, "a/b:Q4_K_M").unwrap(), None);
+        assert_eq!(engine_of("c/d:Q8_0"), Preference::Auto);
+        // Le raisonnement réglé ensuite garde le moteur, et l'inverse.
+        set(&store, "a/b:Q4_K_M", &Think::Enabled(false)).unwrap();
+        assert_eq!(engine_of("a/b:Q4_K_M"), Preference::Colibri);
+        choose("a/b:Q4_K_M", Preference::Llama).unwrap();
+        assert_eq!(engine_of("a/b:Q4_K_M"), Preference::Llama);
+        assert_eq!(
+            get(&store, "a/b:Q4_K_M").unwrap(),
+            Some(Think::Enabled(false))
+        );
+        choose("a/b:Q4_K_M", Preference::Auto).unwrap();
+        assert_eq!(engine_of("a/b:Q4_K_M"), Preference::Auto);
+        // Ligne née du raisonnement : « Auto » par défaut.
+        set(&store, "llama3:latest", &Think::Enabled(true)).unwrap();
+        assert_eq!(engine_of("llama3"), Preference::Auto);
+        choose("llama3", Preference::Colibri).unwrap();
+        assert_eq!(engine_of("llama3:latest"), Preference::Colibri);
+        assert!(matches!(
+            choose(" ", Preference::Llama),
+            Err(AppError::Invalid(_))
+        ));
+        // La base refuse un moteur inconnu, même écrit sans ce module.
+        let result = store.blocking(|c| {
+            Ok(c.execute(
+                "INSERT INTO model_prefs (model, engine) VALUES ('m', 'vulkan')",
+                [],
+            )?)
+        });
+        assert!(matches!(result, Err(AppError::Database(_))), "{result:?}");
     }
 
     /// Seuls true, false et une chaîne entrent dans la table, même écrits

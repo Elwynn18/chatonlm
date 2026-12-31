@@ -214,10 +214,19 @@
       "license": "apache-2.0",
       "sha": "7777777777777777777777777777777777777777",
       "files": [
+        ["Q2_K/Qwen3.8-Flash-Next-Q2_K-00001-of-00003.gguf", 10900000],
+        ["Q2_K/Qwen3.8-Flash-Next-Q2_K-00002-of-00003.gguf", 47000000000],
+        ["Q2_K/Qwen3.8-Flash-Next-Q2_K-00003-of-00003.gguf", 28800138336],
         ["Q4_K_M/Qwen3.8-Flash-Next-Q4_K_M-00001-of-00003.gguf", 49000000000],
         ["Q4_K_M/Qwen3.8-Flash-Next-Q4_K_M-00002-of-00003.gguf", 49000000000],
         ["Q4_K_M/Qwen3.8-Flash-Next-Q4_K_M-00003-of-00003.gguf", 2000000000]
-      ]
+      ],
+      "partTensors": {
+        "Q2_K/Qwen3.8-Flash-Next-Q2_K-00002-of-00003.gguf": [["blk.0.attn_q.weight", 4096], ["blk.0.attn_k.weight", 4096]],
+        "Q2_K/Qwen3.8-Flash-Next-Q2_K-00003-of-00003.gguf": [["per_layer_token_embd.weight", 28800138240]],
+        "Q4_K_M/Qwen3.8-Flash-Next-Q4_K_M-00002-of-00003.gguf": [["blk.0.attn_q.weight", 4096]],
+        "Q4_K_M/Qwen3.8-Flash-Next-Q4_K_M-00003-of-00003.gguf": [["per_layer_token_embd.weight", 1999999904]]
+      }
     },
     {
       "id": "ggml-org/gpt-oss-20b-GGUF",

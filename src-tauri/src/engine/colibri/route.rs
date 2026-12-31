@@ -12,13 +12,22 @@
 //!    plus la RAM moins 6 Gio, `hub::fit::capacity` ; la RAM seule si le
 //!    processeur est demandé), d'après l'estimation du moteur
 //!    (`engine::estimate` : poids sans le tenseur lu à la demande, cache de
-//!    contexte, marge). Machine inconnue : llama.cpp.
+//!    contexte, marge). Machine inconnue : llama.cpp ;
+//! 5. c'est un mélange d'experts (`<arch>.expert_count` de l'en-tête local,
+//!    sinon l'indice du nom, `hub::fit::experts_hint`) : chez Colibrì, un
+//!    modèle dense doit tenir en mémoire, seuls les experts sont lus sur le
+//!    disque. Un modèle dense hors mémoire reste à llama.cpp.
 //!
-//! Le réglage par modèle « Moteur : Auto / llama.cpp / Colibrì » ([`Preference`])
-//! a sa place ici mais pas encore d'interface : le moteur donne toujours
-//! [`Preference::Auto`]. Les essais forcent Colibrì pour un petit modèle par
-//! `CHATONLM_COLIBRI_FORCE=1` ([`forced`], builds de débogage ou `e2e`
-//! seulement), qui vaut un réglage « Colibrì ».
+//! Le réglage par modèle « Moteur : Auto / llama.cpp / Colibrì »
+//! ([`Preference`], onglet Models des réglages, `model_prefs.engine`) passe
+//! outre les conditions 4 et 5 : « Colibrì » le prend quelle que soit sa
+//! taille, « llama.cpp » ne le lui donne jamais. Les essais forcent Colibrì
+//! pour un petit modèle par `CHATONLM_COLIBRI_FORCE=1` ([`forced`], builds de
+//! débogage ou `e2e` seulement), qui vaut un réglage « Colibrì » tant que le
+//! modèle n'a pas le sien.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use super::families::{self, Family};
 
@@ -40,17 +49,37 @@ pub fn forced() -> bool {
     }
 }
 
-/// Réglage par modèle (interface à venir).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Réglage par modèle « Moteur » (onglet Models des réglages), gardé dans
+/// `model_prefs.engine`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename = "ModelEnginePreference")]
 pub enum Preference {
     /// La règle du contrat.
     #[default]
     Auto,
     /// Toujours llama.cpp.
-    #[allow(dead_code, reason = "réglage par modèle : interface du lot suivant")]
     Llama,
     /// Colibrì dès qu'il sait servir le modèle, même s'il tient en mémoire.
     Colibri,
+}
+
+impl Preference {
+    /// Valeur de la colonne `model_prefs.engine`.
+    pub fn stored(self) -> &'static str {
+        match self {
+            Preference::Auto => "auto",
+            Preference::Llama => "llama",
+            Preference::Colibri => "colibri",
+        }
+    }
+
+    /// Préférence d'une valeur de la colonne ; `None` : valeur inconnue.
+    pub fn from_stored(value: &str) -> Option<Preference> {
+        [Preference::Auto, Preference::Llama, Preference::Colibri]
+            .into_iter()
+            .find(|preference| preference.stored() == value)
+    }
 }
 
 /// Ce que la décision regarde.
@@ -64,6 +93,8 @@ pub struct Facts<'a> {
     pub need: u64,
     /// Mémoire utilisable de la machine ; `None` : machine inconnue.
     pub capacity: Option<u64>,
+    /// Mélange d'experts (en-tête GGUF local, sinon indice du nom).
+    pub experts: bool,
     pub preference: Preference,
     /// Colibrì a échoué pour ce modèle pendant cette session.
     pub failed: bool,
@@ -84,6 +115,9 @@ pub enum Why {
     UnknownMachine,
     /// Le modèle tient dans la mémoire.
     Fits,
+    /// Plus gros que la mémoire mais dense : Colibrì ne lit sur le disque
+    /// que les experts d'un mélange d'experts.
+    Dense,
 }
 
 /// Moteur retenu, avec sa raison.
@@ -118,8 +152,9 @@ pub fn decide(facts: Facts<'_>) -> Verdict {
         Preference::Colibri => Verdict::Colibri(family),
         Preference::Auto => match facts.capacity {
             None => Verdict::Llama(Why::UnknownMachine),
-            Some(capacity) if facts.need > capacity => Verdict::Colibri(family),
-            Some(_) => Verdict::Llama(Why::Fits),
+            Some(capacity) if facts.need <= capacity => Verdict::Llama(Why::Fits),
+            Some(_) if facts.experts => Verdict::Colibri(family),
+            Some(_) => Verdict::Llama(Why::Dense),
         },
     }
 }
@@ -130,14 +165,16 @@ mod tests {
 
     const GIB: u64 = 1024 * 1024 * 1024;
 
-    /// Modèle de 76 Gio d'une architecture servie, machine de 24 Gio de VRAM
-    /// et 64 Gio de RAM (capacité : 21,6 + 58 = 79,6 Gio), pack prêt.
+    /// Mélange d'experts de 76 Gio d'une architecture servie, machine de
+    /// 24 Gio de VRAM et 64 Gio de RAM (capacité : 21,6 + 58 = 79,6 Gio),
+    /// pack prêt.
     fn big() -> Facts<'static> {
         Facts {
             pack: true,
             arch: Some("qwen4exp"),
             need: 90 * GIB,
             capacity: Some(79 * GIB),
+            experts: true,
             preference: Preference::Auto,
             failed: false,
         }
@@ -190,6 +227,23 @@ mod tests {
             }),
             Verdict::Llama(Why::UnknownMachine)
         );
+        // Dense et hors mémoire : llama.cpp (Colibrì devrait le tenir en
+        // mémoire) ; dense qui tient : « il tient », la mémoire d'abord.
+        assert_eq!(
+            decide(Facts {
+                experts: false,
+                ..big()
+            }),
+            Verdict::Llama(Why::Dense)
+        );
+        assert_eq!(
+            decide(Facts {
+                experts: false,
+                need: 79 * GIB,
+                ..big()
+            }),
+            Verdict::Llama(Why::Fits)
+        );
         assert_eq!(
             decide(Facts {
                 failed: true,
@@ -209,12 +263,14 @@ mod tests {
     }
 
     /// Le réglage du modèle (ou le forçage des essais) passe outre la
-    /// mémoire, jamais le pack, l'architecture ni un échec de la session.
+    /// mémoire et la nature du modèle (dense ou mélange d'experts), jamais
+    /// le pack, l'architecture ni un échec de la session.
     #[test]
     fn the_preference_overrides_the_memory_only() {
         let small = Facts {
             arch: Some("qwen3"),
             need: 6 * GIB,
+            experts: false,
             ..big()
         };
         assert_eq!(decide(small), Verdict::Llama(Why::Fits));
@@ -223,6 +279,20 @@ mod tests {
             ..small
         };
         assert_eq!(decide(forced), Verdict::Colibri(Family::Qwen36));
+        // Dense et plus gros que la mémoire : « Colibrì » choisi le prend
+        // quand même (à l'utilisateur d'en juger), « Auto » non.
+        let dense = Facts {
+            need: 90 * GIB,
+            ..small
+        };
+        assert_eq!(decide(dense), Verdict::Llama(Why::Dense));
+        assert_eq!(
+            decide(Facts {
+                preference: Preference::Colibri,
+                ..dense
+            }),
+            Verdict::Colibri(Family::Qwen36)
+        );
         // Machine inconnue : le forçage suffit.
         assert_eq!(
             decide(Facts {
@@ -252,7 +322,8 @@ mod tests {
             }),
             Verdict::Llama(Why::Failed)
         );
-        // « llama.cpp » choisi : même un modèle plus gros que la mémoire.
+        // « llama.cpp » choisi : même un mélange d'experts plus gros que la
+        // mémoire, que « Auto » donnerait à Colibrì.
         assert_eq!(
             decide(Facts {
                 preference: Preference::Llama,
@@ -260,5 +331,33 @@ mod tests {
             }),
             Verdict::Llama(Why::Preferred)
         );
+        assert_eq!(
+            decide(Facts {
+                preference: Preference::Llama,
+                ..small
+            }),
+            Verdict::Llama(Why::Preferred)
+        );
+    }
+
+    /// La colonne de la base : trois valeurs, relues à l'identique ; une
+    /// valeur inconnue n'est pas une préférence.
+    #[test]
+    fn the_preference_is_stored_by_name() {
+        for (preference, stored) in [
+            (Preference::Auto, "auto"),
+            (Preference::Llama, "llama"),
+            (Preference::Colibri, "colibri"),
+        ] {
+            assert_eq!(preference.stored(), stored);
+            assert_eq!(Preference::from_stored(stored), Some(preference));
+            // La page reçoit et envoie les mêmes mots.
+            assert_eq!(
+                serde_json::to_value(preference).unwrap(),
+                serde_json::json!(stored)
+            );
+        }
+        assert_eq!(Preference::from_stored("vulkan"), None);
+        assert_eq!(Preference::from_stored(""), None);
     }
 }

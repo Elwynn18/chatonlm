@@ -1042,3 +1042,27 @@ async fn contract_proofread_with_a_small_model() {
     ));
     bench.shutdown().await;
 }
+
+/// Modèle servi par Colibrì (il ne sert que la conversation) : la page
+/// reçoit la phrase du moteur, entière, dans l'échec de l'action, jamais un
+/// échec muet ni une panne du moteur.
+#[test]
+fn a_model_that_only_answers_conversations_says_so_on_the_page() {
+    let reason = crate::i18n::t!("llm.conversationOnly");
+    for (mode, sentence) in [
+        (
+            ProofreadMode::Correct,
+            crate::i18n::t!("proofread.failed", detail = &reason),
+        ),
+        (
+            ProofreadMode::Rephrase,
+            crate::i18n::t!("proofread.failedRephrase", detail = &reason),
+        ),
+    ] {
+        let (code, message) =
+            engine_failure(mode, "a/b:Q4_K_M", &LlmError::ConversationOnly).expect("shown");
+        assert_eq!(code, ProofreadErrorCode::Failed);
+        assert_eq!(message, sentence);
+        assert!(message.contains(&reason), "{message}");
+    }
+}

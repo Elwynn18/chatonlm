@@ -705,6 +705,15 @@ describe("Workshop project view", () => {
     expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
     await workshop.update(1, { error: "brandNewCode" });
     await waitFor(() => expect(activity()).toBe("Something went wrong."));
+    // Modèle servi par Colibrì (code du moteur `conversationOnly`) : dit
+    // en clair, pas par le texte commun.
+    await workshop.update(1, { error: "conversationOnly" });
+    await waitFor(() =>
+      expect(activity()).toBe(
+        "The project's model only answers conversations (the Colibrì engine runs it). Choose another model.",
+      ),
+    );
+    expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
 
     // Supprimé ailleurs : la page le dit.
     workshop.projects.delete(1);

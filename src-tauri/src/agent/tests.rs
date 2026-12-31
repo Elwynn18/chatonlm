@@ -824,3 +824,14 @@ async fn contract_agent_thinking_budget_ends_the_reasoning() {
     worker.release();
     bench.shutdown().await;
 }
+
+/// Modèle servi par Colibrì (il ne sert que la conversation) : l'Atelier
+/// reçoit le code `conversationOnly`, que la page traduit par sa propre
+/// phrase ; ni un arrêt muet, ni une erreur passagère (aucun nouvel essai).
+#[test]
+fn a_model_that_only_answers_conversations_keeps_its_code() {
+    let error = AgentError::from(LlmError::ConversationOnly);
+    assert_eq!(error, AgentError::Model(LlmError::ConversationOnly));
+    assert_eq!(error.code(), "conversationOnly");
+    assert!(!error.transient());
+}

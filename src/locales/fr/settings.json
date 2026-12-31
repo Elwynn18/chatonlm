@@ -141,6 +141,8 @@
       "use": "Utiliser Colibrì",
       "active": "Activé : les modèles plus gros que la mémoire peuvent tourner avec Colibrì.",
       "off": "Coupé : Colibrì n'est pas utilisé.",
+      "sessionFailure": "Colibrì n'a pas pu démarrer pendant cette session ({model}) : {detail}",
+      "sessionFailureHint": "Le moteur intégré fait tourner ces modèles jusqu'au redémarrage de ChatonLM, ou jusqu'à ce que Colibrì soit désactivé puis réactivé.",
       "installed": "Version {version} installée ({size}).",
       "remove": "Retirer",
       "errors": {
@@ -282,7 +284,7 @@
   "models": {
     "keepAlive": {
       "label": "Garder les modèles chargés",
-      "description": "Durée pendant laquelle un modèle reste en mémoire après sa dernière utilisation. Par défaut : 5 minutes.",
+      "description": "Durée pendant laquelle un modèle reste en mémoire après sa dernière utilisation. Par défaut : 5 minutes. Un modèle plus gros que la mémoire de l'ordinateur est gardé 30 minutes par défaut.",
       "default": "Par défaut",
       "minutes": {
         "one": "{count} min",
@@ -308,6 +310,17 @@
       "description": "Envoyé au modèle au début de chaque conversation, messages vocaux et bots d'Easy Link compris, sans jamais apparaître dans la conversation. Il prend la place du prompt système intégré au modèle. Laissez vide pour n'en envoyer aucun.",
       "placeholder": "Par exemple : Réponds en français, brièvement et simplement.",
       "clear": "Effacer"
+    },
+    "engine": {
+      "title": "Moteur",
+      "description": "Auto n'utilise Colibrì que si le modèle ne tient pas en mémoire.",
+      "reload": "Changer le moteur d'un modèle chargé le décharge ; il est rechargé à sa prochaine utilisation.",
+      "label": "Moteur de {model}",
+      "auto": "Auto",
+      "llama": "llama.cpp",
+      "colibri": "Colibrì",
+      "saveError": "Impossible de changer le moteur de {model} : {message}",
+      "reachError": "Impossible de lire le moteur de chaque modèle : {message}"
     },
     "vram": {
       "label": "VRAM",
@@ -343,6 +356,8 @@
       "unloadAll": "Tout décharger",
       "unload": "Décharger",
       "unloading": "Déchargement…",
+      "colibri": "Colibrì",
+      "colibriHint": "Colibrì fait tourner ce modèle.",
       "processor": {
         "gpu": "{percent} GPU",
         "cpu": "{percent} CPU",

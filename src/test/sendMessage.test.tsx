@@ -14,7 +14,8 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatEvent } from "@/bindings/ChatEvent";
 import { engineStatusKey } from "@/lib/engine";
 import * as streams from "@/lib/streams";
-import { fakeBackend, thinkingModel } from "@/test/backend";
+import { fakeBackend, runningModel, thinkingModel } from "@/test/backend";
+import { CONVERSATION_ONLY, IMAGE_UNSUPPORTED } from "@/test/conversationOnly";
 import { composer, renderApp, shownModel, texts } from "@/test/renderApp";
 import {
   installSimulator,
@@ -759,6 +760,73 @@ describe("loading the model into memory", () => {
     );
   }, 30_000);
 
+  it("warns under Loading model... when the model is read from a disk that is not an NVMe SSD", async () => {
+    const { simulator, backend } = setup("/c/new");
+    const replay = simulator.queue(loadSequence(LOADED_REPLY), {
+      stepwise: true,
+    });
+    await send(HELLO, THINKER);
+    await replay.started;
+    await replay.until("loading");
+    // Le moteur annonce le modèle en chargement, plus gros que la mémoire,
+    // sur un disque dur.
+    backend.running = [
+      runningModel(THINKER, { state: "loading", slowDisk: "hdd" }),
+    ];
+    await simulator.emitEvent("engine-models", backend.running);
+    const line = await screen.findByTestId("loading-model", undefined, {
+      timeout: 2000,
+    });
+    const notice = await screen.findByTestId("loading-slow-disk");
+    expect(notice.textContent).toBe(
+      "This model is larger than the memory and your models folder is not on an NVMe SSD: it will be very slow.",
+    );
+    // Annoncé avec la ligne, dans la même région.
+    expect(notice.closest("[role=status]")).toBe(line.closest("[role=status]"));
+    expect(line.textContent).toBe("Loading model...");
+
+    // Chargé : l'avis part avec la ligne (une fois par chargement).
+    backend.running = [runningModel(THINKER, { slowDisk: "hdd" })];
+    await simulator.emitEvent("engine-models", backend.running);
+    await replay.step();
+    await waitFor(() => expect(loadingLine()).toBeNull());
+    expect(screen.queryByTestId("loading-slow-disk")).toBeNull();
+    await replay.finish();
+    await replyEnded();
+    expect(screen.getByTestId("chat").textContent).not.toContain("NVMe");
+  }, 30_000);
+
+  it("says nothing about the disk for a model that fits, or on a fast or unknown disk", async () => {
+    const { simulator, backend } = setup("/c/new");
+    const replay = simulator.queue(loadSequence(LOADED_REPLY), {
+      stepwise: true,
+    });
+    await send(HELLO, THINKER);
+    await replay.started;
+    await replay.until("loading");
+    // D'abord l'avis (contrôle de l'essai : la liste du moteur arrive bien).
+    backend.running = [
+      runningModel(THINKER, { state: "loading", slowDisk: "ssd" }),
+    ];
+    await simulator.emitEvent("engine-models", backend.running);
+    await screen.findByTestId("loading-model", undefined, { timeout: 2000 });
+    await screen.findByTestId("loading-slow-disk");
+    // Le modèle en chargement n'a pas d'avis du moteur (`slowDisk` nul : il
+    // tient en mémoire, NVMe, ou disque inconnu) ; un AUTRE modèle, déjà
+    // prêt sur un disque lent, ne compte pas.
+    backend.running = [
+      runningModel(THINKER, { state: "loading", slowDisk: null }),
+      runningModel(SEER, { slowDisk: "ssd" }),
+    ];
+    await simulator.emitEvent("engine-models", backend.running);
+    await waitFor(() =>
+      expect(screen.queryByTestId("loading-slow-disk")).toBeNull(),
+    );
+    expect(loadingLine()).not.toBeNull();
+    await replay.finish();
+    await replyEnded();
+  }, 30_000);
+
   it("shows the loading again when coming back to the chat", async () => {
     const { simulator, app } = setup("/c/new");
     const replay = simulator.queue(loadSequence(LOADED_REPLY), {
@@ -830,6 +898,29 @@ describe("loading the model into memory", () => {
     expect(loadingLine()).toBeNull();
     expect(alertText()).toBeNull();
   }, 30_000);
+
+  it.each([
+    // Image jointe à un modèle que Colibrì sert (il ne lit pas les images).
+    ["model" as const, IMAGE_UNSUPPORTED],
+    // Demande qu'un modèle servi par Colibrì ne sait pas servir.
+    ["conversationOnly" as const, CONVERSATION_ONLY],
+  ])(
+    "a refusal of a model run by Colibrì (%s) is shown in the engine's words",
+    async (kind, message) => {
+      const { simulator } = setup("/c/new");
+      const replay = simulator.queue(
+        loadSequence([{ type: "error", kind, message }]),
+        { stepwise: true },
+      );
+      await send(HELLO, THINKER);
+      await replay.started;
+      await replay.finish();
+      await replyEnded();
+      expect(alertText()).toBe(`Error${message}`);
+      expect(texts("assistant")).toEqual([]);
+    },
+    30_000,
+  );
 
   it("a failed load gives way to the error of the reply", async () => {
     const { simulator } = setup("/c/new");

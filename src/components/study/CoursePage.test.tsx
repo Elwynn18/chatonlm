@@ -15,6 +15,10 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { setLanguage } from "@/i18n";
 import { type FakeBackend, fakeBackend } from "@/test/backend";
+import {
+  CONVERSATION_ONLY,
+  STUDY_CONVERSATION_ONLY,
+} from "@/test/conversationOnly";
 import { untranslatedTexts, usePseudoLanguage } from "@/test/i18n";
 import { renderApp } from "@/test/renderApp";
 import { installSimulator } from "@/test/simulator";
@@ -286,6 +290,18 @@ describe("Failed course", () => {
         .getAllByRole("button")
         .map((b) => b.textContent),
     ).toEqual(["Retry"]);
+  });
+
+  it("a model that only answers conversations (run by Colibrì) says so, in the engine's words", async () => {
+    setup({
+      status: "failed",
+      error: { code: "failed", message: STUDY_CONVERSATION_ONLY },
+    });
+    const alert = await screen.findByTestId("study-error");
+    // Le texte traduit du moteur, entier : ni erreur générique, ni rien.
+    expect(within(alert).getByText(STUDY_CONVERSATION_ONLY)).toBeTruthy();
+    expect(alert.textContent).toContain(CONVERSATION_ONLY);
+    expect(alert.textContent).toContain("only answers conversations");
   });
 
   it("a course deleted elsewhere is not found", async () => {

@@ -9,9 +9,9 @@ use serde::Serialize;
 use tauri::{AppHandle, State};
 use ts_rs::TS;
 
-use crate::engine::Engine;
 use crate::engine::colibri::{Colibri, ColibriStatus};
 use crate::engine::cuda::{Cuda, CudaStatus};
+use crate::engine::{ColibriFailure, Engine};
 use crate::error::AppResult;
 use crate::hub::hardware::Machine;
 
@@ -157,6 +157,16 @@ pub async fn cuda_remove(engine: State<'_, Engine>, cuda: State<'_, Cuda>) -> Ap
 #[tauri::command]
 pub async fn colibri_status(colibri: State<'_, Colibri>) -> AppResult<ColibriStatus> {
     Ok(colibri.status())
+}
+
+/// Échecs de Colibrì de cette session : modèles qu'il n'a pas pu lancer,
+/// servis par `llama-server` depuis (raison technique montrée telle quelle
+/// dans Réglages › Moteur). La page les relit à chaque changement de la
+/// liste des modèles du moteur (événement `engine-models`, émis au repli) et
+/// de l'état du pack (réactivé ou retiré : la liste est vidée).
+#[tauri::command]
+pub async fn colibri_failures(engine: State<'_, Engine>) -> AppResult<Vec<ColibriFailure>> {
+    Ok(engine.colibri_failures())
 }
 
 /// Télécharge et installe le pack Colibrì ; refusé sans l'accord de

@@ -2,7 +2,8 @@
 // sur un système sans pack, offre (taille lue dans l'état, logiciel tiers,
 // lien du projet), accord demandé avant l'installation, progression et
 // annulation, vérification, retrait en cours, pack installé (interrupteur,
-// retrait), échecs par code, pack périmé, erreurs des commandes, langues.
+// retrait), échecs par code, pack périmé, erreurs des commandes, langues ;
+// échecs de Colibrì pendant la session (modèles rendus au moteur intégré).
 
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -405,6 +406,133 @@ describe("Colibrì pack", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Could not read the state of the Colibrì pack: boom",
     );
+  });
+
+  describe("failures of this session", () => {
+    const INSTALLED: Partial<ColibriStatus> = {
+      phase: "installed",
+      installedBytes: 120 * MIB,
+      active: true,
+    };
+    const BIG = "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ2_XS";
+    const died = {
+      model: BIG,
+      code: "died",
+      detail: "exit code 1: RuntimeError: Vulkan device lost",
+    };
+    const failures = () =>
+      screen
+        .queryAllByTestId("engine-colibri-failure")
+        .map((line) => line.textContent);
+
+    it("shows nothing when Colibrì never failed", async () => {
+      const { simulator } = renderRow(INSTALLED);
+      await screen.findByTestId("engine-colibri-state");
+      await waitFor(() =>
+        expect(simulator.callsTo("colibri_failures")).toHaveLength(1),
+      );
+      expect(screen.queryByTestId("engine-colibri-failures")).toBeNull();
+    });
+
+    it("says why Colibrì gave a model back to the built-in engine, with the engine's detail as is", async () => {
+      const { engine } = renderRow(INSTALLED);
+      engine.colibriFailures = [
+        died,
+        // Sans détail : le code du moteur.
+        { model: "unsloth/Qwen3-8B-GGUF:Q4_K_M", code: "notOurs", detail: "" },
+      ];
+      const block = await screen.findByTestId("engine-colibri-failures");
+      expect(failures()).toEqual([
+        "Colibrì could not start during this session (Qwen3.8-Flash-Next:UD-IQ2_XS): exit code 1: RuntimeError: Vulkan device lost",
+        "Colibrì could not start during this session (Qwen3-8B:Q4_K_M): notOurs",
+      ]);
+      expect(
+        within(block).getByText(/^The built-in engine runs/).textContent,
+      ).toBe(
+        "The built-in engine runs these models until ChatonLM restarts, or until Colibrì is turned off and on again.",
+      );
+      // Une information de la session, pas une alerte.
+      expect(screen.queryByRole("alert")).toBeNull();
+      // Sous la section du pack.
+      expect(section().getByTestId("engine-colibri-failures")).toBe(block);
+    });
+
+    it("reads them again when the models of the engine change, and when the pack changes", async () => {
+      const { simulator, engine } = renderRow(INSTALLED);
+      await screen.findByTestId("engine-colibri-state");
+      await waitFor(() =>
+        expect(simulator.callsTo("colibri_failures")).toHaveLength(1),
+      );
+      expect(failures()).toEqual([]);
+      // Colibrì échoue : le moteur annonce ses modèles (repli sur le
+      // moteur intégré).
+      engine.colibriFailures = [died];
+      await simulator.emitEvent("engine-models", []);
+      await waitFor(() => expect(failures()).toHaveLength(1));
+      // Pack désactivé puis réactivé : le moteur oublie les échecs.
+      engine.colibriFailures = [];
+      await simulator.emitEvent("engine-colibri", {
+        ...SUPPORTED,
+        ...INSTALLED,
+      } satisfies ColibriStatus);
+      await waitFor(() => expect(failures()).toEqual([]));
+      expect(screen.queryByTestId("engine-colibri-failures")).toBeNull();
+    });
+
+    it("stays silent when they can't be read", async () => {
+      const simulator = installSimulator();
+      const engine = fakeEngine(simulator);
+      Object.assign(engine.colibri, SUPPORTED, INSTALLED);
+      engine.failures.set("colibri_failures", {
+        kind: "internal",
+        message: "boom",
+      });
+      const queryClient = createQueryClient();
+      render(
+        <QueryClientProvider client={queryClient}>
+          <EngineRow descriptionId="engine-description" />
+        </QueryClientProvider>,
+      );
+      onTestFinished(() => {
+        cleanup();
+        queryClient.clear();
+      });
+      await screen.findByTestId("engine-colibri-state");
+      await waitFor(() =>
+        expect(simulator.callsTo("colibri_failures")).toHaveLength(1),
+      );
+      expect(screen.queryByTestId("engine-colibri-failures")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("is written from the catalogs", async () => {
+      const { engine } = renderRow(INSTALLED);
+      engine.colibriFailures = [died];
+      await screen.findByTestId("engine-colibri-failures");
+      usePseudoLanguage();
+      await waitFor(() => expect(failures()[0]).toMatch(/^⟦/));
+      expect(
+        untranslatedTexts(screen.getByTestId("engine-colibri-failures"), [
+          "Qwen3.8-Flash-Next",
+          "UD-IQ2_XS",
+          died.detail,
+        ]),
+      ).toEqual([]);
+    });
+
+    it("speaks French and Spanish", async () => {
+      const { engine } = renderRow(INSTALLED);
+      engine.colibriFailures = [died];
+      await screen.findByTestId("engine-colibri-failures");
+      act(() => setLanguage("fr"));
+      expect(failures()).toEqual([
+        "Colibrì n'a pas pu démarrer pendant cette session (Qwen3.8-Flash-Next:UD-IQ2_XS)\u00a0: exit code 1: RuntimeError: Vulkan device lost",
+      ]);
+      act(() => setLanguage("es"));
+      expect(failures()).toEqual([
+        "Colibrì no pudo iniciarse durante esta sesión (Qwen3.8-Flash-Next:UD-IQ2_XS): exit code 1: RuntimeError: Vulkan device lost",
+      ]);
+    });
   });
 
   it("speaks French and Spanish", async () => {

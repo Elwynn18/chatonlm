@@ -23,6 +23,10 @@ import type { SettingsPatch } from "@/bindings/SettingsPatch";
 import { resetProofreadForTests } from "@/hooks/useProofread";
 import { setLanguage } from "@/i18n";
 import { type FakeBackend, fakeBackend } from "@/test/backend";
+import {
+  CONVERSATION_ONLY,
+  PROOFREAD_CONVERSATION_ONLY,
+} from "@/test/conversationOnly";
 import { untranslatedTexts, usePseudoLanguage } from "@/test/i18n";
 import { fakeSplit } from "@/test/proofread";
 import { renderApp } from "@/test/renderApp";
@@ -765,6 +769,28 @@ describe("Proofread page", () => {
     expect(
       within(alert).queryByRole("button", { name: "Try again" }),
     ).toBeNull();
+    expect(editor().value).toBe(TEXT);
+  });
+
+  it("a model that only answers conversations (run by Colibrì) says so, in the engine's words", async () => {
+    const user = userEvent.setup();
+    const prepared = setup((backend) => {
+      backend.proofread.failAt = {
+        afterParts: 0,
+        code: "failed",
+        message: PROOFREAD_CONVERSATION_ONLY,
+      };
+    });
+    const { fake } = prepared;
+    await typeText(user);
+    await user.click(button("Correct"));
+    await fake.lastJob().finish();
+    const alert = await screen.findByRole("alert");
+    // Le texte traduit du moteur, entier : ni erreur générique, ni rien.
+    expect(within(alert).getByText(PROOFREAD_CONVERSATION_ONLY)).toBeTruthy();
+    expect(alert.textContent).toContain(CONVERSATION_ONLY);
+    expect(alert.textContent).toContain("only answers conversations");
+    // Le texte tapé est gardé, et un autre modèle peut être choisi.
     expect(editor().value).toBe(TEXT);
   });
 

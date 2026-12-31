@@ -369,6 +369,7 @@ mod tests {
             cpu_only: false,
             params_label: params.map(str::to_owned),
             served_by: crate::engine::ServedBy::LlamaCpp,
+            slow_disk: None,
         }
     }
 

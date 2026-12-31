@@ -65,6 +65,11 @@ struct FakeModels {
     /// Lecture gardée rendue par `machine()` (le cache de la détection),
     /// quand elle est posée ; `machine_now()` rend toujours la vraie.
     kept: Mutex<Option<Machine>>,
+    /// Réglage « Moteur » par modèle (absent : Auto).
+    preferences: Mutex<HashMap<String, colibri::route::Preference>>,
+    /// Type du disque des modèles (absent : inconnu, jamais le vrai disque
+    /// de la machine des essais).
+    disk: Mutex<Option<crate::disk::DiskKind>>,
 }
 
 impl FakeModels {
@@ -115,6 +120,16 @@ impl Models for FakeModels {
     fn machine_now(&self) -> BoxFuture<'_, Option<Machine>> {
         let machine = self.machine.lock().clone();
         Box::pin(async move { machine })
+    }
+
+    fn engine_preference<'a>(&'a self, id: &'a str) -> BoxFuture<'a, colibri::route::Preference> {
+        let preference = self.preferences.lock().get(id).copied().unwrap_or_default();
+        Box::pin(async move { preference })
+    }
+
+    fn disk_kind<'a>(&'a self, _path: &'a Path) -> BoxFuture<'a, crate::disk::DiskKind> {
+        let kind = self.disk.lock().unwrap_or(crate::disk::DiskKind::Unknown);
+        Box::pin(async move { kind })
     }
 }
 
@@ -226,6 +241,20 @@ impl Bench {
         if let Some(model) = self.models.models.lock().get_mut(id) {
             model.arch = Some(arch.to_owned());
         }
+    }
+
+    /// Règle le moteur choisi pour le modèle `id` (réglage « Moteur »).
+    #[cfg_attr(not(unix), allow(dead_code, reason = "essais de Colibrì, Unix"))]
+    pub fn set_preference(&self, id: &str, preference: colibri::route::Preference) {
+        self.models
+            .preferences
+            .lock()
+            .insert(id.to_owned(), preference);
+    }
+
+    /// Impose le type du disque des modèles.
+    pub fn set_disk(&self, kind: crate::disk::DiskKind) {
+        *self.models.disk.lock() = Some(kind);
     }
 
     /// Journal du modèle `id` (`llama-<modèle>.log`).
@@ -543,6 +572,104 @@ async fn models_leave_after_their_keep_alive() {
     assert!(bench.model(&short).unwrap().kept);
     let left = bench.model(&defaulted).unwrap().expires_at.unwrap() - crate::store::now_ms();
     assert!((290_000..=300_000).contains(&left), "{left}");
+    bench.engine.shutdown().await;
+}
+
+/// Mélange d'experts d'un modèle installé (règle « va à Colibrì ») :
+/// l'en-tête GGUF local d'abord (`<arch>.expert_count`), sinon ce que disent
+/// l'architecture et le nom du dépôt.
+#[test]
+fn a_mixture_of_experts_is_told_by_the_local_header_or_the_name() {
+    let bench = bench();
+    let id = bench.install("simple", GIB);
+    let model = |arch: &str, repo: &str| LocalModel {
+        arch: Some(arch.into()),
+        repo: repo.into(),
+        ..bench.models.models.lock()[&id].clone()
+    };
+    let header = |expert_count| crate::hub::gguf::GgufFacts {
+        expert_count,
+        ..Default::default()
+    };
+    let dense = model("qwen3", "test/Qwen3-70B-GGUF");
+    assert!(!mixture_of_experts(&dense, None));
+    assert!(!mixture_of_experts(&dense, Some(&header(None))));
+    assert!(!mixture_of_experts(&dense, Some(&header(Some(0)))));
+    // L'en-tête le dit, quel que soit le nom.
+    assert!(mixture_of_experts(&dense, Some(&header(Some(128)))));
+    // Sans en-tête lisible : l'architecture, ou le nom du dépôt (sans son
+    // auteur : « 8x7B » dans un nom d'auteur ne compte pas).
+    assert!(mixture_of_experts(
+        &model("qwen3moe", "test/Any-GGUF"),
+        None
+    ));
+    assert!(mixture_of_experts(
+        &model("qwen3", "test/Qwen3-120B-A8B-GGUF"),
+        None
+    ));
+    assert!(!mixture_of_experts(
+        &model("qwen3", "8x7B/Qwen3-70B-GGUF"),
+        None
+    ));
+}
+
+/// Avis du chargement : un modèle plus gros que la mémoire (79,6 Gio
+/// utilisables) sur un disque qui n'est pas un SSD NVMe le dit dès son
+/// chargement, et le garde une fois prêt ; rien pour un modèle qui tient en
+/// mémoire, pour un NVMe, ni pour un disque de type inconnu.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_read_from_a_slow_disk_says_so_while_loading() {
+    use crate::disk::DiskKind;
+    let bench = bench();
+    bench.set_disk(DiskKind::Hdd);
+    let huge = bench.install("chatonlm-slowload", 90 * GIB);
+    let engine = bench.engine.clone();
+    let id = huge.clone();
+    let load = tokio::spawn(async move { engine.preload(&id, LoadOptions::default()).await });
+    // Dit PENDANT le chargement (la note « Loading model… » de la page).
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let shown = bench.model(&huge);
+        if let Some(model) = &shown
+            && model.slow_disk.is_some()
+        {
+            assert_eq!(model.state, ModelState::Loading);
+            assert_eq!(model.slow_disk, Some(DiskKind::Hdd));
+            break;
+        }
+        assert!(Instant::now() < deadline, "never told: {shown:?}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    load.await.unwrap().unwrap();
+    assert_eq!(bench.model(&huge).unwrap().slow_disk, Some(DiskKind::Hdd));
+    bench.engine.unload(&huge).await;
+
+    // Même disque, modèle qui tient en mémoire : rien.
+    let fits = bench.install("simple", 5 * GIB);
+    bench
+        .engine
+        .preload(&fits, LoadOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(bench.model(&fits).unwrap().slow_disk, None);
+    bench.engine.unload(&fits).await;
+
+    // SSD d'un autre bus : dit ; NVMe ou inconnu : rien.
+    let other = bench.install("other-simple", 90 * GIB);
+    for (kind, told) in [
+        (DiskKind::Ssd, Some(DiskKind::Ssd)),
+        (DiskKind::Nvme, None),
+        (DiskKind::Unknown, None),
+    ] {
+        bench.set_disk(kind);
+        bench
+            .engine
+            .preload(&other, LoadOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(bench.model(&other).unwrap().slow_disk, told, "{kind:?}");
+        bench.engine.unload(&other).await;
+    }
     bench.engine.shutdown().await;
 }
 

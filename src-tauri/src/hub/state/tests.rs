@@ -9,7 +9,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::hub::fit;
-use crate::hub::types::{HubFit, HubGpu, HubSectionId, HubTrust, HubUse};
+use crate::hub::types::{HubFit, HubGpu, HubRepo, HubSectionId, HubTrust, HubUse};
 
 const GIB: u64 = 1 << 30;
 
@@ -800,6 +800,115 @@ async fn a_repository_view_reads_the_gguf_header_once() {
         remote.quants.iter().find(|q| q.recommended).unwrap().label,
         "Q4_K_M"
     );
+}
+
+/// Architecture dont un tenseur est lu à la demande (`qwen4exp`), versions
+/// découpées : le début des AUTRES morceaux de la version montrée est lu
+/// (le dernier d'abord, où est la table), et la table ne compte plus dans
+/// son besoin de mémoire. Une fois par version et par commit ; les autres
+/// versions seulement quand on les choisit ; rien pour une autre
+/// architecture.
+#[tokio::test]
+async fn the_tensor_read_on_demand_is_found_in_the_other_parts_of_the_shown_version() {
+    let fake = FakeHf::start(HfMode::Normal).await.unwrap();
+    let (catalog, dir) = open_catalog(&fake.url());
+    let id = "unsloth/Qwen3.8-Flash-Next-GGUF";
+    let sha = "7777777777777777777777777777777777777777";
+    let part = |quant: &str, index: u32| {
+        // Sous-dossier dans un seul segment, comme la lecture de l'en-tête.
+        format!("/{id}/resolve/{sha}/{quant}%2FQwen3.8-Flash-Next-{quant}-{index:05}-of-00003.gguf")
+    };
+    let quant = |repo: &HubRepo, label: &str| {
+        repo.quants
+            .iter()
+            .find(|quant| quant.label == label)
+            .unwrap()
+            .clone()
+    };
+    let repo = catalog.repo(id, Some(&machine())).await.repo.unwrap();
+    let requests = fake.requests();
+    assert_eq!(
+        paths(&requests),
+        [
+            format!("/api/models/{id}?{E_DETAIL}"),
+            // En-tête du plus petit fichier (premier morceau de Q2_K).
+            part("Q2_K", 1),
+            // Version conseillée (Q4_K_M) : son dernier morceau, où la
+            // table est trouvée ; le deuxième n'est pas demandé.
+            part("Q4_K_M", 3),
+        ]
+    );
+    assert_eq!(requests[2].range.as_deref(), Some("bytes=0-262143"));
+    let q4 = quant(&repo, "Q4_K_M");
+    assert!(q4.recommended && !q4.refinable, "{q4:?}");
+    // Morceau de 2 Go : 96 octets d'en-tête, le reste est la table.
+    let table = 2_000_000_000 - 96;
+    let kv = q4.memory.unwrap() + table - q4.download_size - fit::margin(32768);
+    assert_eq!(q4.download_size, 100_000_000_000);
+    // L'autre version garde la table dans son besoin tant qu'on ne l'a pas
+    // choisie : même cache de contexte, rien de retranché.
+    let q2 = quant(&repo, "Q2_K");
+    assert!(q2.refinable);
+    assert_eq!(q2.memory, Some(q2.download_size + kv + fit::margin(32768)));
+
+    // Fiche redemandée : rien de plus sur le réseau.
+    assert_eq!(catalog.repo(id, Some(&machine())).await.repo.unwrap(), repo);
+    assert_eq!(fake.requests().len(), 3);
+
+    // Q2_K choisie : son dernier morceau (28,8 Go, la table seule).
+    let chosen = catalog
+        .repo_version(id, Some(&machine()), Some("Q2_K"))
+        .await
+        .repo
+        .unwrap();
+    assert_eq!(paths(&fake.requests()[3..]), [part("Q2_K", 3)]);
+    let q2 = quant(&chosen, "Q2_K");
+    assert!(!q2.refinable);
+    assert_eq!(
+        q2.memory,
+        Some(q2.download_size - 28_800_138_240 + kv + fit::margin(32768))
+    );
+    // 47 Go au lieu de 76 (l'effet sur la pastille : essai de `catalog`).
+    assert!(q2.memory.unwrap() < 50 * GIB, "{:?}", q2.memory);
+    // La version déjà précisée le reste.
+    assert_eq!(quant(&chosen, "Q4_K_M"), q4);
+
+    // Gardé avec la fiche : ni un nouveau choix, ni un redémarrage ne
+    // redemandent rien.
+    catalog
+        .repo_version(id, Some(&machine()), Some("Q2_K"))
+        .await;
+    let again = reopen(&dir, &fake.url());
+    assert_eq!(again.repo(id, Some(&machine())).await.repo.unwrap(), chosen);
+    assert_eq!(fake.requests().len(), 4);
+
+    // Sans machine : aucune estimation, aucun morceau lu.
+    let (remote, _other) = open_catalog(&fake.url());
+    let count = fake.requests().len();
+    let shown = remote
+        .repo_version(id, None, Some("Q2_K"))
+        .await
+        .repo
+        .unwrap();
+    assert!(shown.quants.iter().all(|quant| !quant.refinable));
+    assert_eq!(fake.requests().len(), count + 1);
+
+    // Autre architecture (`qwen3moe`), version découpée (BF16) : jamais.
+    let count = fake.requests().len();
+    let other = catalog
+        .repo_version(
+            "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+            Some(&machine()),
+            Some("BF16"),
+        )
+        .await
+        .repo
+        .unwrap();
+    assert!(other.quants.iter().all(|quant| !quant.refinable));
+    // Sa fiche et son en-tête seulement.
+    assert_eq!(fake.requests().len(), count + 2);
+    // Les deux dépôts sont d'architectures que Colibrì sert.
+    assert!(repo.colibri && other.colibri);
 }
 
 #[tokio::test]

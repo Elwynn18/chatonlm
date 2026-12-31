@@ -35,4 +35,11 @@ memory: number | null,
 /**
  * Version conseillée pour cette machine (une seule par dépôt).
  */
-recommended: boolean, };
+recommended: boolean, 
+/**
+ * Mémoire encore à préciser : version découpée d'une architecture dont
+ * un tenseur est lu sur le disque à la demande, et dont les morceaux
+ * n'ont pas encore été regardés. La fiche redemandée pour cette version
+ * (`hub_repo` avec `version`) retranche ce tenseur du besoin.
+ */
+refinable: boolean, };

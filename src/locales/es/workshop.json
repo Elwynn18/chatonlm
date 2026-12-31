@@ -573,6 +573,7 @@
     "noModel": "No hay ningún modelo instalado.",
     "modelNotFound": "El modelo del proyecto ya no está instalado.",
     "remoteOff": "El modelo del proyecto es un modelo en la nube, y los modelos en la nube están desactivados.",
+    "conversationOnly": "El modelo del proyecto solo responde a conversaciones (lo ejecuta el motor Colibrì). Elige otro modelo.",
     "contextTooSmall": "El modelo no puede guardar suficiente contexto para un proyecto.",
     "contextExceeded": "El modelo se quedó sin contexto.",
     "unreadable": "Las respuestas del modelo siguieron siendo ilegibles.",

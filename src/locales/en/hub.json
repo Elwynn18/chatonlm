@@ -44,6 +44,7 @@
       "fitsGpu": "Fits your GPU: runs entirely on the graphics card.",
       "fitsMemory": "Fits in memory: runs on the processor.",
       "partial": "Runs partly on CPU: works, but slower.",
+      "disk": "Read from disk: larger than your memory, so parts of it are read from the disk as it runs. Slow; an NVMe SSD is recommended.",
       "tooLarge": "Too large: needs more memory than this machine has."
     }
   },
@@ -166,6 +167,11 @@
     "memoryContext": "Needs about {size} of memory with a {context} context.",
     "diskHint": "Larger than your memory: it will be slow. An NVMe SSD is recommended.",
     "diskNotNvme": "Your models folder is not on an NVMe SSD: this model will be very slow.",
+    "colibriOffer": "The optional Colibrì engine runs models like this one much faster.",
+    "colibriInstall": "Install in Settings",
+    "colibriActive": "Colibrì will run this model.",
+    "colibriOff": "The Colibrì engine is installed but turned off.",
+    "colibriTurnOn": "Turn it on in Settings",
     "showAll": "Show all {count} versions",
     "showFewer": "Show fewer versions",
     "download": "Download · {size}",

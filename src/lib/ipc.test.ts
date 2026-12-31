@@ -7,6 +7,7 @@ import {
   bridgeSetEnabled,
   bridgeState,
   bridgeUnlink,
+  colibriFailures,
   dictationBindShortcut,
   dictationCancel,
   dictationStopEditor,
@@ -46,9 +47,11 @@ import {
   listenChatsUpdated,
   listenEasyLink,
   modelDetails,
+  modelEngines,
   outdatedModels,
   quitApp,
   recommendedModels,
+  setModelEngine,
   setThinkPref,
   speechCancelDownload,
   speechDeleteModel,
@@ -149,6 +152,28 @@ describe("think commands", () => {
   });
 });
 
+describe("engine of a model, failures of Colibrì", () => {
+  it("names the commands and arguments of the backend", async () => {
+    const calls: [string, unknown][] = [];
+    mockIPC((command, args) => {
+      calls.push([command, args]);
+      return command === "set_model_engine" ? null : [];
+    });
+    await expect(modelEngines()).resolves.toEqual([]);
+    await setModelEngine("a/b:Q4_K_M", "colibri");
+    await setModelEngine("a/b:Q4_K_M", "llama");
+    await setModelEngine("a/b:Q4_K_M", "auto");
+    await expect(colibriFailures()).resolves.toEqual([]);
+    expect(calls).toEqual([
+      ["model_engines", {}],
+      ["set_model_engine", { model: "a/b:Q4_K_M", engine: "colibri" }],
+      ["set_model_engine", { model: "a/b:Q4_K_M", engine: "llama" }],
+      ["set_model_engine", { model: "a/b:Q4_K_M", engine: "auto" }],
+      ["colibri_failures", {}],
+    ]);
+  });
+});
+
 describe("attachment commands", () => {
   const staged = {
     status: "staged",
@@ -221,6 +246,8 @@ describe("ModelHub commands", () => {
     await hubBrowse({ kind: "family", id: "qwen" }, filters);
     await hubSearch({ text: "qwen", filters, cursor: "2" });
     await hubRepo("a/b");
+    // Version choisie, dont le moteur précise la mémoire.
+    await hubRepo("a/b", "Q4_K_M");
     await hubReadme("a/b", "sha1");
     await hubHardware();
     await hubDownload(request);
@@ -236,7 +263,8 @@ describe("ModelHub commands", () => {
       ["hub_home", { filters }],
       ["hub_browse", { scope: { kind: "family", id: "qwen" }, filters }],
       ["hub_search", { search: { text: "qwen", filters, cursor: "2" } }],
-      ["hub_repo", { id: "a/b" }],
+      ["hub_repo", { id: "a/b", version: null }],
+      ["hub_repo", { id: "a/b", version: "Q4_K_M" }],
       ["hub_readme", { id: "a/b", revision: "sha1" }],
       ["hub_hardware", {}],
       ["hub_download", { request }],

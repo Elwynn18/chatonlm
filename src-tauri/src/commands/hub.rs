@@ -68,15 +68,21 @@ pub async fn hub_search(
     Ok(catalog.search(&search, hardware.as_ref()).await)
 }
 
-/// Fiche d'un dépôt (`id` = « auteur/dépôt »).
+/// Fiche d'un dépôt (`id` = « auteur/dépôt »). `version` : libellé de la
+/// version choisie dans la fiche, dont la mémoire est précisée au besoin
+/// (tenseur lu à la demande d'une version découpée, `Catalog::repo_version`) ;
+/// sans elle, celle de la version conseillée.
 #[tauri::command]
 pub async fn hub_repo(
     catalog: State<'_, Catalog>,
     store: State<'_, Store>,
     id: String,
+    version: Option<String>,
 ) -> AppResult<HubRepoResult> {
     let hardware = machine(&catalog, &store).await?;
-    Ok(catalog.repo(&id, hardware.as_ref()).await)
+    Ok(catalog
+        .repo_version(&id, hardware.as_ref(), version.as_deref())
+        .await)
 }
 
 /// README d'un dépôt à une révision (`sha` de la fiche, sinon « main »).

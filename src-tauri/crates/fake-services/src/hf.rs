@@ -518,9 +518,13 @@ async fn handle(
         [author, name, "raw", _revision, "README.md"] => {
             readme(&format!("{author}/{name}"), &headers)
         }
-        [author, name, "resolve", _revision, file @ ..] => {
-            resolve(&format!("{author}/{name}"), &file.join("/"), &headers)
-        }
+        // Sous-dossier écrit `%2F` par l'app (un seul segment) : décodé,
+        // comme Hugging Face.
+        [author, name, "resolve", _revision, file @ ..] => resolve(
+            &format!("{author}/{name}"),
+            &decode(&file.join("/")),
+            &headers,
+        ),
         _ => error(
             StatusCode::NOT_FOUND,
             "Sorry, we can't find the page you are looking for.",
@@ -928,6 +932,33 @@ fn gguf_header(repo: &Value) -> Vec<u8> {
     out
 }
 
+/// En-tête GGUF d'un morceau d'un modèle découpé qui n'est pas le premier
+/// (`partTensors` du jeu de données : par fichier, ses tenseurs en
+/// `[nom, octets]`) : aucune métadonnée, seulement la liste des tenseurs,
+/// comme les vrais (quelques centaines d'octets). Les données ne sont pas
+/// servies : la taille d'un tenseur se lit dans la liste et la taille du
+/// fichier.
+fn part_header(tensors: &[Value]) -> Vec<u8> {
+    let mut out = b"GGUF".to_vec();
+    out.extend(3u32.to_le_bytes());
+    out.extend((tensors.len() as u64).to_le_bytes());
+    out.extend(0u64.to_le_bytes());
+    let mut offset = 0u64;
+    for tensor in tensors {
+        let name = tensor[0].as_str().unwrap_or_default();
+        let size = tensor[1].as_u64().unwrap_or(0);
+        out.extend((name.len() as u64).to_le_bytes());
+        out.extend(name.as_bytes());
+        // Une dimension, type F32 (0), décalage dans les données.
+        out.extend(1u32.to_le_bytes());
+        out.extend((size / 4).to_le_bytes());
+        out.extend(0u32.to_le_bytes());
+        out.extend(offset.to_le_bytes());
+        offset += size.next_multiple_of(32);
+    }
+    out
+}
+
 /// `GET /<id>/resolve/<révision>/<fichier>` : en-tête GGUF synthétique, avec
 /// `Range: bytes=a-b` (206).
 fn resolve(id: &str, file: &str, headers: &HeaderMap) -> Response {
@@ -942,6 +973,8 @@ fn resolve(id: &str, file: &str, headers: &HeaderMap) -> Response {
     };
     let body = if has_content(repo) {
         blob_content(repo["id"].as_str().unwrap_or(id), file, size as usize)
+    } else if let Some(tensors) = repo["partTensors"][file].as_array() {
+        part_header(tensors)
     } else {
         gguf_header(repo)
     };

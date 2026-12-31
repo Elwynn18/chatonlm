@@ -44,6 +44,8 @@ function model(fields: Partial<EngineRunningModel> = {}): EngineRunningModel {
     notice: null,
     cpuOnly: false,
     paramsLabel: "0.6B",
+    servedBy: "llamaCpp",
+    slowDisk: null,
     ...fields,
   };
 }
@@ -208,6 +210,31 @@ describe("running models", () => {
     expect(runningDetails(model({ state: "loading" }), NOW)).toBe(
       "Loading into memory…",
     );
+  });
+
+  it("never invents the share of a model run by Colibrì", () => {
+    // Colibrì ne dit pas ses couches : taille (fichiers sans le tenseur lu à
+    // la demande), contexte, échéance ; jamais « 0% GPU » pour une VRAM non
+    // mesurée.
+    const colibri = model({
+      servedBy: "colibri",
+      sizeBytes: 47 * GB,
+      vramBytes: 0,
+      gpuLayers: null,
+      totalLayers: null,
+      contextLength: 32768,
+      expiresAt: NOW + 29.5 * 60_000,
+    });
+    expect(processorText(colibri)).toBeNull();
+    expect(runningDetails(colibri, NOW)).toBe(
+      "47 GB · 32k context · Unloads in 29 minutes",
+    );
+    // VRAM mesurée par différence : toujours sans part en pourcentage.
+    expect(processorText({ ...colibri, vramBytes: 20 * GB })).toBeNull();
+    // Replié sur le processeur : dit, comme pour llama.cpp.
+    expect(processorText({ ...colibri, cpuOnly: true })).toBe("100% CPU");
+    // Pas d'escargot : ni réparti, ni repli de la carte.
+    expect(slowRun([colibri], colibri.id)).toBeNull();
   });
 
   it("sums up the loaded models", () => {

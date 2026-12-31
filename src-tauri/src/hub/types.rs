@@ -297,6 +297,12 @@ pub struct HubQuant {
     pub memory: Option<u64>,
     /// Version conseillée pour cette machine (une seule par dépôt).
     pub recommended: bool,
+    /// Mémoire encore à préciser : version découpée d'une architecture dont
+    /// un tenseur est lu sur le disque à la demande, et dont les morceaux
+    /// n'ont pas encore été regardés. La fiche redemandée pour cette version
+    /// (`hub_repo` avec `version`) retranche ce tenseur du besoin.
+    #[serde(default)]
+    pub refinable: bool,
 }
 
 /// Fiche d'un dépôt.
@@ -318,6 +324,11 @@ pub struct HubRepo {
     pub context_used: Option<u32>,
     /// Autres dépôts du même modèle de base (publieurs de confiance).
     pub other_sources: Vec<String>,
+    /// L'architecture du dépôt est servie par le pack Colibrì
+    /// (`engine::colibri::families`) : invitation de la fiche pour une
+    /// version « lue sur le disque ».
+    #[serde(default)]
+    pub colibri: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

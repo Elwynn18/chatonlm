@@ -32,7 +32,10 @@ import type { MenuEntryStatus } from "@/bindings/MenuEntryStatus";
 import type { ModelDetails } from "@/bindings/ModelDetails";
 import type { ChatModel } from "@/bindings/ChatModel";
 import type { EngineRunningModel } from "@/bindings/EngineRunningModel";
+import type { ColibriFailure } from "@/bindings/ColibriFailure";
 import type { ColibriStatus } from "@/bindings/ColibriStatus";
+import type { ModelEngine } from "@/bindings/ModelEngine";
+import type { ModelEnginePreference } from "@/bindings/ModelEnginePreference";
 import type { CudaStatus } from "@/bindings/CudaStatus";
 import type { ToolsStatus } from "@/bindings/ToolsStatus";
 import type { TranscriptionDetail } from "@/bindings/TranscriptionDetail";
@@ -342,6 +345,14 @@ export function listenCudaStatus(
  */
 export function colibriStatus(): Promise<ColibriStatus> {
   return invoke<ColibriStatus>("colibri_status");
+}
+
+/**
+ * Échecs de Colibrì de cette session : modèles qu'il n'a pas pu lancer,
+ * servis par le moteur intégré depuis (détail technique du moteur).
+ */
+export function colibriFailures(): Promise<ColibriFailure[]> {
+  return invoke<ColibriFailure[]>("colibri_failures");
 }
 
 /**
@@ -667,6 +678,25 @@ export function setThinkPref(model: string, think: Think): Promise<void> {
   return invoke<void>("set_think_pref", { model, think });
 }
 
+/**
+ * Modèles installés que le pack Colibrì sait servir, avec le moteur choisi
+ * pour chacun (onglet Models des réglages, choix « Engine »).
+ */
+export function modelEngines(): Promise<ModelEngine[]> {
+  return invoke<ModelEngine[]>("model_engines");
+}
+
+/**
+ * Mémorise le moteur choisi pour un modèle ; le modèle, s'il est en mémoire
+ * et libre, est déchargé (relancé par le bon moteur à la prochaine demande).
+ */
+export function setModelEngine(
+  model: string,
+  engine: ModelEnginePreference,
+): Promise<void> {
+  return invoke<void>("set_model_engine", { model, engine });
+}
+
 /** Historique, de la conversation la plus récemment active à la plus ancienne. */
 export function listChats(): Promise<ChatInfo[]> {
   return invoke<ChatInfo[]>("list_chats");
@@ -834,9 +864,14 @@ export function hubSearch(search: HubSearch): Promise<HubList> {
   return invoke<HubList>("hub_search", { search });
 }
 
-/** Fiche d'un dépôt (`id` = « auteur/dépôt »). */
-export function hubRepo(id: string): Promise<HubRepoResult> {
-  return invoke<HubRepoResult>("hub_repo", { id });
+/**
+ * Fiche d'un dépôt (`id` = « auteur/dépôt »). `version` : libellé de la
+ * version choisie, dont le moteur précise la mémoire au besoin (version
+ * `refinable` : tenseur lu à la demande cherché dans ses morceaux) ; sans
+ * elle, celle de la version conseillée.
+ */
+export function hubRepo(id: string, version?: string): Promise<HubRepoResult> {
+  return invoke<HubRepoResult>("hub_repo", { id, version: version ?? null });
 }
 
 /** README d'un dépôt à une révision (`sha` de la fiche, sinon « main »). */

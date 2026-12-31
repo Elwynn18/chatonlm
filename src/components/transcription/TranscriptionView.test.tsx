@@ -23,6 +23,10 @@ import { setLanguage } from "@/i18n";
 import { fakeBackend } from "@/test/backend";
 import { untranslatedTexts, usePseudoLanguage } from "@/test/i18n";
 import { renderApp } from "@/test/renderApp";
+import {
+  CONVERSATION_ONLY,
+  SYNTHESIS_CONVERSATION_ONLY,
+} from "@/test/conversationOnly";
 import { installSimulator } from "@/test/simulator";
 import {
   type FakeTranscription,
@@ -780,6 +784,28 @@ describe("Transcription page", () => {
     expect(failure.textContent).toBe(
       "The document was cut shortThe model stopped before the end of the document.",
     );
+  });
+
+  it("a model that only answers conversations (run by Colibrì) says so in the synthesis, in the engine's words", async () => {
+    const { fake } = setup((fake) => {
+      fake.synthesis = {
+        id: "t-1",
+        stage: "error",
+        markdown: "",
+        model: "qwen3:0.6b",
+        error: { code: "failed", message: SYNTHESIS_CONVERSATION_ONLY },
+      } as FakeTranscription["synthesis"];
+    });
+    openDone(fake);
+    const panel = await screen.findByTestId("transcription-synthesis");
+    const failure = await within(panel).findByTestId(
+      "transcription-synthesis-error",
+    );
+    expect(failure.getAttribute("data-code")).toBe("failed");
+    // Le texte traduit du moteur, entier : ni erreur générique seule, ni rien.
+    expect(within(failure).getByText(SYNTHESIS_CONVERSATION_ONLY)).toBeTruthy();
+    expect(failure.textContent).toContain(CONVERSATION_ONLY);
+    expect(failure.textContent).toContain("only answers conversations");
   });
 
   it("offers Word when the PDF refuses characters, and shows a synthesis error", async () => {
