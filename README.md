@@ -326,6 +326,27 @@ processor.
   ChatonLM shows NVIDIA's license, then downloads its CUDA 13 pack: its own
   build of llama.cpp's CUDA backend, from this repository's releases, and
   NVIDIA's CUDA libraries, from NVIDIA. Nothing is downloaded until you ask.
+- **Models larger than memory**: a mixture-of-experts model (only a few of its
+  experts work on each token) can be larger than your graphics card and
+  system memory together, up to about twice that size. ModelHub then marks it
+  “Read from disk” instead of “Too large”: the parts that don't fit are read
+  from the disk as the model runs. It is slow, much slower on a SATA SSD or a
+  hard disk than on an NVMe SSD (ModelHub tells you which disk your models
+  are on), and loading takes a minute or more. Such a model is never picked
+  by an “Auto” choice, and stays loaded 30 minutes by default.
+- **Colibrì pack** (optional): for these models, Settings › General › Engine
+  can install [Colibrì](https://github.com/JustVugg/colibri), a third-party
+  engine by Vincenzo Fornaro (Apache-2.0) that decides itself which experts
+  stay on the graphics card, in memory or on the disk. ChatonLM downloads it
+  (about 120 MB) from its author's release page on GitHub, checks the
+  fingerprints pinned in `packaging/colibri.env`, and never runs it for
+  anything else. Its programs are not signed and were not written by the
+  authors of ChatonLM: ChatonLM asks before installing them. It needs a
+  graphics card with a Vulkan driver, or runs on the processor. In Settings ›
+  Models › Engine you choose, for each model Colibrì can serve, Auto,
+  llama.cpp or Colibrì; a model served by Colibrì only chats (no attached
+  images, Workshop, Study, proofreading or autocompletion), and goes back to
+  llama.cpp if Colibrì can't start.
 - **Models** come from Hugging Face, as GGUF files, through ModelHub. They are
   stored in the `models` folder of [ChatonLM's data](#your-data); choose
   another folder in Settings › General › Model location, which can move your
@@ -392,6 +413,8 @@ ChatonLM itself connects only to:
 - **GitHub and NVIDIA's servers**, only if you ask for NVIDIA acceleration,
   to download the CUDA 13 pack: ChatonLM's part from this repository's
   releases, NVIDIA's CUDA libraries from NVIDIA;
+- **GitHub**, only if you install the Colibrì pack, to download it from its
+  author's release page;
 - **the search engine** of the web search, only when a model searches the
   web: DuckDuckGo (html.duckduckgo.com) by default, without an account, or
   first the engine you chose in Settings › Web search (Brave Search, Mojeek,
@@ -421,7 +444,7 @@ AppImage):
 
 It holds the database (chats, attachments, transcriptions, settings), the
 models (unless you chose another Model location), the NVIDIA acceleration
-pack if you downloaded it, the API keys of remote models, the speech
+pack and the Colibrì pack if you downloaded them, the API keys of remote models, the speech
 recognition models, the voices, yt-dlp and Deno if you downloaded them, the
 ModelHub cache, logs and downloaded updates.
 
@@ -531,6 +554,10 @@ folder of the installation on Windows.
   backend of ggml (MIT), published with each release. NVIDIA's CUDA
   libraries are not shipped by ChatonLM: they are downloaded from NVIDIA, on
   demand, under NVIDIA's license, which ChatonLM shows first.
+- The optional Colibrì pack is [Colibrì](https://github.com/JustVugg/colibri)
+  by Vincenzo Fornaro (Apache-2.0), unmodified, with the Python it ships. It
+  is not shipped by ChatonLM: it is downloaded on demand from its author's
+  release page (THIRD_PARTY_LICENSES, part 5).
 - Models are downloaded on demand from Hugging Face, under their own
   licenses. Models imported from Ollama are copied from your computer.
 - The Windows package also contains the Microsoft Visual C++ runtime
