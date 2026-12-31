@@ -1345,3 +1345,68 @@ fn real_linux_archives_install_and_verify() {
     assert!(installed.shaders_dir.join("chain_moe.spv").is_file());
     assert!(installed.bytes > 350_000_000);
 }
+
+/// Les vraies archives Windows de la version épinglée, installées par le
+/// chemin de code Windows depuis n'importe quel système
+/// (`.tools/colibri-proof/dl-win`) : empreintes épinglées, extraction des zip
+/// (5 107 et 98 entrées, aucun lien), contrôle des 97 fichiers du moteur,
+/// interpréteur trouvé par `python_path`. Rien n'est exécuté. À la main :
+/// `cargo test … engine::colibri::tests::real_windows -- --ignored`.
+#[test]
+#[ignore = "vraies archives (99 Mo) : à la main"]
+fn real_windows_archives_install_and_verify() {
+    let proof = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.tools/colibri-proof/dl-win");
+    let pins = pins::parse(
+        include_str!("../../../../packaging/colibri.env"),
+        Platform::Windows,
+    )
+    .unwrap();
+    if !pins
+        .archives()
+        .iter()
+        .all(|a| proof.join(&a.file).is_file())
+    {
+        eprintln!("real archives missing, test skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("colibri");
+    std::fs::create_dir_all(root.join(DOWNLOADS)).unwrap();
+    for archive in pins.archives() {
+        std::fs::copy(
+            proof.join(&archive.file),
+            root.join(DOWNLOADS).join(&archive.file),
+        )
+        .unwrap();
+    }
+    install_from(
+        &root,
+        Platform::Windows,
+        &pins,
+        &|| None,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    let installed = pack::installed(&root, &pins).expect("pack installé");
+    eprintln!(
+        "installed: {} bytes, python {}",
+        installed.bytes,
+        installed.python.display()
+    );
+    assert_eq!(installed.version, "2.5.0");
+    assert!(installed.python.ends_with("python/python.exe"));
+    assert!(installed.python.is_file());
+    assert!(installed.coli.is_file());
+    assert!(
+        installed
+            .coli
+            .parent()
+            .unwrap()
+            .join("tools/gguf_import.py")
+            .is_file()
+    );
+    assert!(installed.engine_dir.join("qwen36.exe").is_file());
+    assert!(installed.engine_dir.join("qwen38.exe").is_file());
+    assert!(installed.shaders_dir.join("chain_moe.spv").is_file());
+    assert!(installed.bytes > 250_000_000);
+}
