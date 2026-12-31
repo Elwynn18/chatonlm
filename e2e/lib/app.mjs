@@ -122,7 +122,7 @@ const settlesWithin = (promise, ms) =>
   Promise.race([promise.then(() => true), delay(ms).then(() => false)]);
 
 /** Descendants d'un processus (processus de WebKit), d'après /proc. */
-function descendantsOf(root) {
+export function descendantsOf(root) {
   const children = new Map();
   for (const entry of readdirSync("/proc")) {
     if (!/^\d+$/.test(entry)) continue;

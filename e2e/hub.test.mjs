@@ -1017,6 +1017,12 @@ try {
       async () => (await stateOf("Held-stall")) === "downloading",
       "téléchargement à mettre en pause",
     );
+    // Le fichier partiel n'existe qu'à l'arrivée de la réponse : une pause
+    // cliquée avant ne garderait rien (machine chargée).
+    await waitUntil(
+      () => filesOf(held).some((name) => name.endsWith(".part")),
+      "début du fichier reçu",
+    );
     assert.ok(await inRow("Held-stall", "Pause"), "bouton Pause");
     await waitUntil(
       async () => (await stateOf("Held-stall")) === "paused",
