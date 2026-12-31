@@ -244,7 +244,10 @@ pub async fn model_engines(access: State<'_, Access>) -> AppResult<Vec<ModelEngi
 /// en mémoire et libre : il sera relancé par le bon moteur à la prochaine
 /// demande (le moteur est décidé au lancement). Un modèle qui sert une
 /// requête n'est pas coupé : il garde son moteur jusqu'à son prochain
-/// chargement.
+/// chargement. Le choix oublie aussi l'échec de Colibrì et l'échec de sa
+/// carte gardés pour CE modèle pendant la session : sans cela, « Colibrì »
+/// choisi après un repli restait sans effet jusqu'au redémarrage (l'échec
+/// passe avant le réglage dans la règle du lancement).
 pub(crate) async fn set_model_engine_in(
     access: &Access,
     model: &str,
@@ -255,6 +258,7 @@ pub(crate) async fn set_model_engine_in(
         .store()
         .call(move |connection| model_prefs::set_engine(connection, &key, engine))
         .await?;
+    access.engine().colibri_forget(model);
     let working = crate::gpu::activity::hold();
     access.engine().unload_idle(model).await;
     drop(working);
@@ -640,6 +644,82 @@ mod tests {
         assert!(bench.engine().running().is_empty());
         load_in_engine(&bench.access, id).await.unwrap();
         assert_eq!(served(), ServedBy::LlamaCpp);
+        bench.shutdown().await;
+    }
+
+    /// Choisir « Colibrì » pour un modèle que Colibrì n'a pas pu lancer
+    /// (servi par llama-server depuis), ou qu'il a replié sur le processeur,
+    /// oublie cet échec : le choix est suivi au chargement suivant.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn choosing_the_engine_of_a_model_forgets_its_failures() {
+        use crate::engine::ServedBy;
+        // Le faux Colibrì lit son scénario dans le dossier importé, nommé
+        // d'après l'identifiant.
+        let failed = "test/allfail-GGUF:Q4_K_M";
+        let card = "test/gpufail-GGUF:Q4_K_M";
+        let mut trace = std::path::PathBuf::new();
+        let bench = crate::llm::testing::FakeBench::with_config(
+            &[(failed, "allfail"), (card, "gpufail")],
+            |config| {
+                trace = crate::engine::colibri::serve_tests::fake_settings(config, false);
+            },
+        );
+        let spawns = || {
+            std::fs::read_to_string(trace.join("spawns.log"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let shown = |id: &str| {
+            bench
+                .engine()
+                .running()
+                .into_iter()
+                .find(|model| model.id == id)
+                .unwrap()
+        };
+        // Colibrì échoue (carte, puis processeur) : llama-server sert.
+        set_model_engine_in(&bench.access, failed, Preference::Colibri)
+            .await
+            .unwrap();
+        load_in_engine(&bench.access, failed).await.unwrap();
+        assert_eq!(shown(failed).served_by, ServedBy::LlamaCpp);
+        assert_eq!(bench.engine().colibri_failures().len(), 1);
+        assert_eq!(spawns(), ["auto", "none"]);
+        // Le choix refait : l'échec est oublié, le modèle libre déchargé,
+        // et Colibrì est réessayé au chargement suivant.
+        set_model_engine_in(&bench.access, failed, Preference::Colibri)
+            .await
+            .unwrap();
+        assert!(bench.engine().colibri_failures().is_empty());
+        assert!(bench.engine().running().is_empty());
+        load_in_engine(&bench.access, failed).await.unwrap();
+        assert_eq!(spawns(), ["auto", "none", "auto", "none"]);
+        facade::unload(&bench.access, failed).await;
+        // Carte en échec pour un autre modèle : replié sur le processeur.
+        set_model_engine_in(&bench.access, card, Preference::Colibri)
+            .await
+            .unwrap();
+        load_in_engine(&bench.access, card).await.unwrap();
+        assert_eq!(shown(card).served_by, ServedBy::Colibri);
+        assert!(shown(card).cpu_fallback);
+        assert_eq!(spawns()[4..], ["auto".to_owned(), "none".to_owned()]);
+        // Le choix d'UN AUTRE modèle n'y change rien.
+        set_model_engine_in(&bench.access, failed, Preference::Auto)
+            .await
+            .unwrap();
+        facade::unload(&bench.access, card).await;
+        load_in_engine(&bench.access, card).await.unwrap();
+        assert_eq!(spawns()[6..], ["none".to_owned()]);
+        // Le sien : la carte est réessayée.
+        set_model_engine_in(&bench.access, card, Preference::Colibri)
+            .await
+            .unwrap();
+        assert!(bench.engine().running().is_empty());
+        load_in_engine(&bench.access, card).await.unwrap();
+        assert_eq!(spawns()[7..], ["auto".to_owned(), "none".to_owned()]);
         bench.shutdown().await;
     }
 

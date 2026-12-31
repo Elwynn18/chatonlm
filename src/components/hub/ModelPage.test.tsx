@@ -241,7 +241,7 @@ describe("Model page", () => {
         const line = await notice();
         expect(line.dataset.state).toBe("absent");
         expect(line.textContent).toBe(
-          "The optional Colibrì engine runs models like this one much faster. Install in Settings",
+          "With the optional Colibrì engine, a model like this one runs much faster when it doesn't fit in memory. A model run by Colibrì only answers conversations: no Workshop, Study, Proofread, attached images or autocomplete. Install in Settings",
         );
         // Dans le bloc « lu sur le disque », après son explication.
         expect(screen.getByTestId("disk-notice").lastElementChild).toBe(line);
@@ -258,7 +258,7 @@ describe("Model page", () => {
         await screen.findByTestId("engine-colibri");
       });
 
-      it("says that Colibrì will run the model once the pack is installed and on", async () => {
+      it("says when Colibrì runs the model, and what such a model cannot do, once the pack is installed and on", async () => {
         renderHub(
           MOE,
           withColibri({ phase: "installed", enabled: true, active: true }),
@@ -266,8 +266,47 @@ describe("Model page", () => {
         await page();
         const line = await notice();
         expect(line.dataset.state).toBe("active");
-        expect(line.textContent).toBe("Colibrì will run this model.");
+        // Jamais « Colibrì will run this model » : le moteur décide au
+        // lancement (seulement si le modèle ne tient pas en mémoire).
+        expect(line.textContent).toBe(
+          "Colibrì runs this model when it doesn't fit in memory. A model run by Colibrì only answers conversations: no Workshop, Study, Proofread, attached images or autocomplete.",
+        );
         expect(within(line).queryByRole("link")).toBeNull();
+      });
+
+      it("follows the pack installed or turned off elsewhere, without reading its state again", async () => {
+        const { simulator, backend } = renderHub(
+          MOE,
+          withColibri({ phase: "absent" }),
+        );
+        await page();
+        expect((await notice()).dataset.state).toBe("absent");
+        const reads = simulator.callsTo("colibri_status").length;
+        // Installé depuis les réglages : seul l'événement du moteur le dit
+        // (la section Colibrì n'est pas montée ici).
+        await simulator.emitEvent("engine-colibri", {
+          ...backend.engine.colibri,
+          phase: "installed",
+          enabled: true,
+          active: true,
+        } satisfies ColibriStatus);
+        await waitFor(() =>
+          expect(screen.getByTestId("colibri-notice").dataset.state).toBe(
+            "active",
+          ),
+        );
+        await simulator.emitEvent("engine-colibri", {
+          ...backend.engine.colibri,
+          phase: "installed",
+          enabled: false,
+          active: false,
+        } satisfies ColibriStatus);
+        await waitFor(() =>
+          expect(screen.getByTestId("colibri-notice").dataset.state).toBe(
+            "off",
+          ),
+        );
+        expect(simulator.callsTo("colibri_status")).toHaveLength(reads);
       });
 
       it("says when the pack is installed but turned off", async () => {
@@ -359,11 +398,11 @@ describe("Model page", () => {
         };
         speak("fr");
         expect(line.textContent).toBe(
-          "Le moteur facultatif Colibrì fait tourner les modèles comme celui-ci beaucoup plus vite. Installer dans les Réglages",
+          "Avec le moteur facultatif Colibrì, un modèle comme celui-ci tourne beaucoup plus vite quand il ne tient pas en mémoire. Un modèle servi par Colibrì ne répond qu'aux conversations\u00a0: ni Atelier, ni Étudier, ni Correction, ni images jointes, ni autocomplétion. Installer dans les Réglages",
         );
         speak("es");
         expect(line.textContent).toBe(
-          "El motor opcional Colibrì ejecuta modelos como este mucho más rápido. Instalar en Configuración",
+          "Con el motor opcional Colibrì, un modelo como este se ejecuta mucho más rápido cuando no cabe en la memoria. Un modelo ejecutado por Colibrì solo responde a conversaciones: ni Taller, ni Estudiar, ni Corrección, ni imágenes adjuntas, ni autocompletado. Instalar en Configuración",
         );
       });
     });

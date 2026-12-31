@@ -12,6 +12,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { modelsKey } from "@/hooks/useModels";
+import { modelEnginesKey } from "@/lib/engine";
 import { renderHub } from "@/test/renderHub";
 
 configure({ asyncUtilTimeout: 5000 });
@@ -89,6 +90,7 @@ describe("Installed", () => {
     );
     await screen.findByRole("heading", { name: "3 models · 7.5 GB" });
     app.queryClient.setQueryData(modelsKey, []);
+    app.queryClient.setQueryData(modelEnginesKey, []);
 
     await userEvent.click(
       screen.getByRole("button", { name: "Delete Qwen3.5-9B:Q4_K_M" }),
@@ -112,6 +114,10 @@ describe("Installed", () => {
     expect(simulator.callsTo("hub_delete_model")).toEqual([{ model: SMOL }]);
     await screen.findByRole("heading", { name: "2 models · 1.5 GB" });
     expect(app.queryClient.getQueryState(modelsKey)?.isInvalidated).toBe(true);
+    // Carte « Engine » des réglages : le modèle supprimé en sort.
+    expect(app.queryClient.getQueryState(modelEnginesKey)?.isInvalidated).toBe(
+      true,
+    );
   });
 
   it("a failed deletion is shown on its row", async () => {

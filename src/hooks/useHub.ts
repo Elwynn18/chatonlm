@@ -17,6 +17,7 @@ import type { HubFilters } from "@/bindings/HubFilters";
 import type { HubScope } from "@/bindings/HubScope";
 import { modelsKey } from "@/hooks/useModels";
 import { useSettings } from "@/hooks/useSettings";
+import { modelEnginesKey } from "@/lib/engine";
 import {
   hubBrowse,
   hubDeleteModel,
@@ -174,7 +175,10 @@ export function useHubInstalled() {
   });
 }
 
-/** Suppression d'un modèle ; installés et sélecteur relus ensuite. */
+/**
+ * Suppression d'un modèle ; installés, sélecteur et carte « Engine » des
+ * réglages (moteur par modèle) relus ensuite.
+ */
 export function useDeleteModel() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -183,6 +187,7 @@ export function useDeleteModel() {
       Promise.all([
         queryClient.invalidateQueries({ queryKey: hubInstalledKey }),
         queryClient.invalidateQueries({ queryKey: modelsKey }),
+        queryClient.invalidateQueries({ queryKey: modelEnginesKey }),
       ]),
   });
 }

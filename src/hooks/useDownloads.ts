@@ -18,6 +18,7 @@ import type { HubDownload } from "@/bindings/HubDownload";
 import { hubInstalledKey } from "@/hooks/useHub";
 import { modelsKey } from "@/hooks/useModels";
 import { forgetOutdated } from "@/hooks/useOutdatedModels";
+import { modelEnginesKey } from "@/lib/engine";
 import {
   hubCancelDownload,
   hubDismissDownload,
@@ -71,6 +72,8 @@ export function applyDownloads(
       forgetOutdated(queryClient, download.model);
     void queryClient.invalidateQueries({ queryKey: modelsKey });
     void queryClient.invalidateQueries({ queryKey: hubInstalledKey });
+    // Carte « Engine » des réglages : un modèle de plus à régler.
+    void queryClient.invalidateQueries({ queryKey: modelEnginesKey });
   }
 }
 

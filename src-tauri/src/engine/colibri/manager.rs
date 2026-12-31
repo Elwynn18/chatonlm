@@ -220,8 +220,25 @@ struct Inner {
     pack: Pack,
     queue: OnceLock<SpeechDownloads>,
     state: parking_lot::Mutex<State>,
+    /// Vrai pendant un retrait (comme `State::removing`) : une seconde
+    /// demande de retrait attend qu'il retombe ([`Colibri::removal_done`]).
+    removal: tokio::sync::watch::Sender<bool>,
     emit: Emit,
     sources: Sources,
+}
+
+/// Un retrait en cours ([`Colibri::begin_removal`]) : tant qu'il vit, le
+/// pack n'est donné à aucun lancement et l'état dit « retrait » ; lâché,
+/// tout revient et la page est prévenue.
+pub struct Removal(Arc<Inner>);
+
+impl Drop for Removal {
+    fn drop(&mut self) {
+        self.0.pack.set_removing(false);
+        self.0.state.lock().removing = false;
+        self.0.removal.send_replace(false);
+        self.0.emit_now();
+    }
 }
 
 /// Pack Colibrì de l'app (état Tauri).
@@ -243,6 +260,7 @@ impl Colibri {
             pack,
             queue: OnceLock::new(),
             state: parking_lot::Mutex::new(State::default()),
+            removal: tokio::sync::watch::channel(false).0,
             emit: Box::new(emit),
             sources,
         });
@@ -286,8 +304,9 @@ impl Colibri {
         self.0.queue.get().expect("file créée par Colibri::new")
     }
 
-    /// Pack sur le disque (celui du moteur de texte).
-    pub fn pack(&self) -> &Pack {
+    /// Pack sur le disque (celui du moteur de texte) ; essais.
+    #[cfg(all(test, unix))]
+    pub(crate) fn pack(&self) -> &Pack {
         &self.0.pack
     }
 
@@ -343,29 +362,62 @@ impl Colibri {
         self.0.emit_now();
     }
 
-    /// Réglage marche/arrêt.
+    /// Réglage marche/arrêt. Pendant un retrait : sans effet (la marque du
+    /// réglage serait écrite dans le dossier en cours d'effacement).
     pub fn set_enabled(&self, enabled: bool) -> AppResult<()> {
+        if self.0.state.lock().removing {
+            return Ok(());
+        }
         self.0.pack.set_enabled(enabled)?;
         self.0.emit_now();
         Ok(())
     }
 
-    /// Retire le pack : toutes les versions, les archives et le réglage.
-    /// Pendant le retrait, le pack n'est plus donné à un lancement
-    /// ([`Pack::runtime`]) ; une installation en cours (extraction,
-    /// contrôle, renommage : tâche bloquante) est d'abord arrêtée et
-    /// attendue.
-    pub async fn remove(&self) -> AppResult<()> {
-        struct Removing<'a>(&'a Inner);
-        impl Drop for Removing<'_> {
-            fn drop(&mut self) {
-                self.0.pack.set_removing(false);
-                self.0.state.lock().removing = false;
+    /// Début d'un retrait : dès maintenant, le pack n'est plus donné à un
+    /// lancement ([`Pack::runtime`]) et l'état dit « retrait » (la page est
+    /// prévenue AVANT le déchargement du modèle servi, qui peut durer).
+    /// `None` : un retrait est déjà en cours (second clic) ; l'appelant
+    /// l'attend ([`Colibri::removal_done`]) au lieu d'en lancer un second.
+    pub fn begin_removal(&self) -> Option<Removal> {
+        {
+            let mut state = self.0.state.lock();
+            if state.removing {
+                return None;
             }
+            state.removing = true;
         }
         self.0.pack.set_removing(true);
-        self.0.state.lock().removing = true;
-        let removing = Removing(&self.0);
+        self.0.removal.send_replace(true);
+        self.0.emit_now();
+        Some(Removal(self.0.clone()))
+    }
+
+    /// Attend la fin du retrait en cours ; aucun : rend aussitôt.
+    pub async fn removal_done(&self) {
+        let mut removal = self.0.removal.subscribe();
+        let _ = removal.wait_for(|removing| !*removing).await;
+    }
+
+    /// Retire le pack ([`Colibri::begin_removal`], puis
+    /// [`Colibri::finish_removal`]) ; un retrait déjà en cours est attendu,
+    /// sans en lancer un second. Essais : l'app passe par la commande
+    /// `colibri_remove`, qui décharge le modèle servi entre les deux.
+    #[cfg(test)]
+    pub(crate) async fn remove(&self) -> AppResult<()> {
+        match self.begin_removal() {
+            Some(removal) => self.finish_removal(removal).await,
+            None => {
+                self.removal_done().await;
+                Ok(())
+            }
+        }
+    }
+
+    /// Retire le pack : toutes les versions, les archives et le réglage.
+    /// Pendant le retrait (`removal`), le pack n'est plus donné à un
+    /// lancement ; une installation en cours (extraction, contrôle,
+    /// renommage : tâche bloquante) est d'abord arrêtée et attendue.
+    pub async fn finish_removal(&self, removal: Removal) -> AppResult<()> {
         self.cancel();
         let _ = self
             .queue()
@@ -385,8 +437,8 @@ impl Colibri {
             state.download = None;
             state.error = None;
         }
-        drop(removing);
-        self.0.emit_now();
+        // Fin du retrait : la page est prévenue.
+        drop(removal);
         result.map_err(|error| {
             AppError::System(t!(
                 "engine.colibri.removeFailed",

@@ -611,6 +611,18 @@ fn a_mixture_of_experts_is_told_by_the_local_header_or_the_name() {
         &model("qwen3", "8x7B/Qwen3-70B-GGUF"),
         None
     ));
+    // L'en-tête dit que tous les experts servent à chaque jeton : pas un
+    // mélange creux pour la règle « va à Colibrì », même si l'architecture
+    // et le nom annoncent des experts ; une partie seulement : creux.
+    let used = |count, used| crate::hub::gguf::GgufFacts {
+        expert_count: Some(count),
+        expert_used_count: Some(used),
+        ..Default::default()
+    };
+    let named = model("qwen3moe", "test/Qwen3-120B-A8B-GGUF");
+    assert!(!mixture_of_experts(&named, Some(&used(8, 8))));
+    assert!(mixture_of_experts(&named, Some(&used(8, 2))));
+    assert!(mixture_of_experts(&dense, Some(&used(128, 8))));
 }
 
 /// Avis du chargement : un modèle plus gros que la mémoire (79,6 Gio

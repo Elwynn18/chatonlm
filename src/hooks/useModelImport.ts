@@ -16,6 +16,7 @@ import type { ImportState } from "@/bindings/ImportState";
 import { hubKey } from "@/hooks/useHub";
 import { modelsKey } from "@/hooks/useModels";
 import { settingsKey } from "@/hooks/useSettings";
+import { modelEnginesKey } from "@/lib/engine";
 import { listenModelImport, modelImportState } from "@/lib/ipc";
 import { modelImportKey } from "@/lib/modelImport";
 
@@ -34,6 +35,8 @@ function refreshAfterImport(queryClient: QueryClient) {
     modelsKey,
     hubKey,
     settingsKey,
+    // Carte « Engine » des réglages : les modèles repris s'y ajoutent.
+    modelEnginesKey,
   ]) {
     void queryClient.invalidateQueries({ queryKey });
   }

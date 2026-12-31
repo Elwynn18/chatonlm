@@ -222,7 +222,7 @@ impl Pack {
         }
     }
 
-    /// Retrait du pack en cours (voir [`Colibri::remove`]).
+    /// Retrait du pack en cours (voir [`Colibri::begin_removal`]).
     pub fn removing(&self) -> bool {
         self.0.removing.load(Ordering::SeqCst)
     }

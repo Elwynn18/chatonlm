@@ -101,6 +101,10 @@ describe("Colibrì pack", () => {
     ).toBe(
       "Runs models larger than this computer's memory by reading their experts from the disk. Optional download of about 114 MB.",
     );
+    // Ce qu'un modèle servi par Colibrì ne fait pas, dit avant d'installer.
+    expect(screen.getByTestId("engine-colibri-limits").textContent).toBe(
+      "A model run by Colibrì only answers conversations: no Workshop, Study, Proofread, attached images or autocomplete.",
+    );
     expect(section().getByRole("heading").textContent).toBe(
       "Models larger than memory (Colibrì)",
     );
@@ -286,6 +290,67 @@ describe("Colibrì pack", () => {
     );
   });
 
+  it("turns off the switch and Remove while the engine answers an action, so a second click starts nothing", async () => {
+    const { simulator } = renderRow({
+      phase: "installed",
+      installedBytes: 354 * MIB,
+      active: true,
+    });
+    await screen.findByTestId("engine-colibri-state");
+    const toggle = () =>
+      screen.getByRole<HTMLButtonElement>("switch", { name: "Use Colibrì" });
+    const remove = () =>
+      section().getByRole<HTMLButtonElement>("button", { name: "Remove" });
+    // Le retrait attend le moteur (déchargement du modèle servi).
+    const calls: (() => void)[] = [];
+    simulator.handle(
+      "colibri_remove",
+      () => new Promise<null>((resolve) => calls.push(() => resolve(null))),
+    );
+    expect(toggle().disabled || remove().disabled).toBe(false);
+    await userEvent.click(remove());
+    await waitFor(() => expect(remove().disabled).toBe(true));
+    expect(toggle().disabled).toBe(true);
+    // Second clic, et l'interrupteur : rien de plus ne part.
+    await userEvent.click(remove());
+    await userEvent.click(toggle());
+    expect(calls).toHaveLength(1);
+    expect(simulator.callsTo("colibri_set_enabled")).toEqual([]);
+    // Le lien du projet n'est pas une action du pack : il reste ouvert.
+    await userEvent.click(
+      screen.getByRole("button", { name: "Colibrì on GitHub" }),
+    );
+    expect(simulator.callsTo("open_external")).toHaveLength(1);
+    // Réponse du moteur : tout redevient actif.
+    act(() => calls[0]());
+    await waitFor(() => expect(remove().disabled).toBe(false));
+    expect(toggle().disabled).toBe(false);
+  });
+
+  it("turns off Install while the engine answers, so a second click installs once", async () => {
+    const { simulator } = renderRow();
+    await userEvent.click(await screen.findByTestId("engine-colibri-download"));
+    await userEvent.click(screen.getByRole("checkbox"));
+    const calls: (() => void)[] = [];
+    simulator.handle(
+      "colibri_install",
+      () => new Promise<null>((resolve) => calls.push(() => resolve(null))),
+    );
+    const confirm = () =>
+      screen.getByRole<HTMLButtonElement>("button", { name: "Install" });
+    await userEvent.click(confirm());
+    await waitFor(() => expect(confirm().disabled).toBe(true));
+    await userEvent.click(confirm());
+    expect(calls).toHaveLength(1);
+    act(() => calls[0]());
+    await waitFor(() =>
+      expect(screen.queryByTestId("engine-colibri-consent")).toBeNull(),
+    );
+    expect(
+      screen.getByTestId<HTMLButtonElement>("engine-colibri-download").disabled,
+    ).toBe(false);
+  });
+
   it("says each failure from its code, with the engine's detail apart", async () => {
     const { simulator } = renderRow();
     await screen.findByTestId("engine-colibri-offer");
@@ -350,7 +415,7 @@ describe("Colibrì pack", () => {
     } satisfies ColibriStatus);
     expect(
       (await screen.findByTestId("engine-colibri-cancelled")).textContent,
-    ).toBe("Download stopped. Starting it again resumes where it stopped.");
+    ).toBe("Installation stopped. Starting it again resumes where it stopped.");
     expect(screen.queryByRole("alert")).toBeNull();
     // Échec alors qu'un pack est installé : dit sous le pack.
     await simulator.emitEvent("engine-colibri", {
@@ -438,14 +503,15 @@ describe("Colibrì pack", () => {
       const { engine } = renderRow(INSTALLED);
       engine.colibriFailures = [
         died,
-        // Sans détail : le code du moteur.
+        // Sans détail : la phrase sans raison, jamais le code du moteur.
         { model: "unsloth/Qwen3-8B-GGUF:Q4_K_M", code: "notOurs", detail: "" },
       ];
       const block = await screen.findByTestId("engine-colibri-failures");
       expect(failures()).toEqual([
         "Colibrì could not start during this session (Qwen3.8-Flash-Next:UD-IQ2_XS): exit code 1: RuntimeError: Vulkan device lost",
-        "Colibrì could not start during this session (Qwen3-8B:Q4_K_M): notOurs",
+        "Colibrì could not start during this session (Qwen3-8B:Q4_K_M).",
       ]);
+      expect(block.textContent).not.toContain("notOurs");
       expect(
         within(block).getByText(/^The built-in engine runs/).textContent,
       ).toBe(
@@ -532,6 +598,30 @@ describe("Colibrì pack", () => {
       expect(failures()).toEqual([
         "Colibrì no pudo iniciarse durante esta sesión (Qwen3.8-Flash-Next:UD-IQ2_XS): exit code 1: RuntimeError: Vulkan device lost",
       ]);
+    });
+
+    it("says a failure without detail in the three languages, from the catalogs", async () => {
+      const { engine } = renderRow(INSTALLED);
+      engine.colibriFailures = [
+        { model: BIG, code: "readyTimeout", detail: "" },
+      ];
+      await screen.findByTestId("engine-colibri-failures");
+      act(() => setLanguage("fr"));
+      expect(failures()).toEqual([
+        "Colibrì n'a pas pu démarrer pendant cette session (Qwen3.8-Flash-Next:UD-IQ2_XS).",
+      ]);
+      act(() => setLanguage("es"));
+      expect(failures()).toEqual([
+        "Colibrì no pudo iniciarse durante esta sesión (Qwen3.8-Flash-Next:UD-IQ2_XS).",
+      ]);
+      usePseudoLanguage();
+      await waitFor(() => expect(failures()[0]).toMatch(/^⟦/));
+      expect(
+        untranslatedTexts(screen.getByTestId("engine-colibri-failures"), [
+          "Qwen3.8-Flash-Next",
+          "UD-IQ2_XS",
+        ]),
+      ).toEqual([]);
     });
   });
 

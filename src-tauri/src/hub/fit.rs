@@ -173,11 +173,27 @@ static EXPERTS_IN_NAME: LazyLock<Regex> = LazyLock::new(|| {
 /// mélange d'experts que ni l'architecture ni le nom ne disent reste
 /// `TooLarge` dans les listes ; sa fiche, qui lit l'en-tête
 /// ([`GgufFacts::mixture_of_experts`]), le montre alors `Disk`. La fiche
-/// garde aussi cet indice : une carte `Disk` ne devient jamais `TooLarge`
-/// en l'ouvrant.
+/// garde aussi cet indice ([`sparse_experts`]) : une carte `Disk` ne
+/// devient `TooLarge` en l'ouvrant que si l'en-tête dit que tous les experts
+/// servent à chaque jeton.
 pub fn experts_hint(architecture: Option<&str>, name: &str) -> bool {
     architecture.is_some_and(|arch| arch.to_ascii_lowercase().ends_with("moe"))
         || EXPERTS_IN_NAME.is_match(name)
+}
+
+/// Mélange d'experts « creux » d'un modèle dont l'en-tête GGUF a peut-être
+/// été lu (fiche du ModelHub, modèle installé) : ce que dit l'en-tête
+/// ([`GgufFacts::mixture_of_experts`]), sinon l'indice du nom
+/// ([`experts_hint`]). Un en-tête qui dit que TOUS les experts servent à
+/// chaque jeton (`expert_used_count` ≥ `expert_count`) l'emporte sur le
+/// nom : ce modèle est lu en entier, il n'est ni admis au niveau « lu sur
+/// le disque » ni donné à Colibrì par la règle automatique.
+pub fn sparse_experts(header: Option<&GgufFacts>, architecture: Option<&str>, name: &str) -> bool {
+    match header {
+        Some(header) if header.every_expert_used() => false,
+        Some(header) if header.mixture_of_experts() => true,
+        _ => experts_hint(architecture, name),
+    }
 }
 
 #[cfg(test)]
@@ -299,6 +315,36 @@ mod tests {
         assert_eq!(level(15 * GIB, &unknown, true), HubFit::Disk);
         // Machine sans mémoire libre pour un modèle : rien ne se lit.
         assert_eq!(level(GIB, &machine(&[], 4), true), HubFit::TooLarge);
+    }
+
+    /// En-tête lu : il l'emporte quand il dit que tous les experts servent
+    /// (`expert_used_count`) ; sans cette clé, comme avant (l'en-tête ou le
+    /// nom).
+    #[test]
+    fn a_header_whose_experts_are_all_used_overrides_the_name() {
+        let header = |count, used| GgufFacts {
+            expert_count: count,
+            expert_used_count: used,
+            ..Default::default()
+        };
+        let (moe_arch, moe_name) = (Some("qwen3moe"), "Qwen3-30B-A3B-GGUF");
+        // Tous servent : ni l'architecture ni le nom n'y changent rien.
+        let all = header(Some(8), Some(8));
+        assert!(!sparse_experts(Some(&all), moe_arch, moe_name));
+        assert!(!sparse_experts(Some(&all), Some("qwen3"), "Qwen3-8B-GGUF"));
+        // Une partie seulement : creux, quel que soit le nom.
+        let some = header(Some(128), Some(8));
+        assert!(sparse_experts(Some(&some), Some("qwen3"), "Qwen3-8B-GGUF"));
+        // Sans `expert_used_count` : comportement d'avant.
+        let unknown = header(Some(128), None);
+        assert!(sparse_experts(Some(&unknown), Some("qwen3"), "x"));
+        let none = header(Some(0), None);
+        assert!(sparse_experts(Some(&none), moe_arch, "x"));
+        assert!(sparse_experts(Some(&none), None, moe_name));
+        assert!(!sparse_experts(Some(&none), Some("qwen3"), "Qwen3-8B-GGUF"));
+        // Sans en-tête : l'indice du nom.
+        assert!(sparse_experts(None, moe_arch, "x"));
+        assert!(!sparse_experts(None, Some("qwen3"), "Qwen3-8B-GGUF"));
     }
 
     #[test]

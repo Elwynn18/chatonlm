@@ -1485,6 +1485,41 @@ describe("Settings: Models in other languages", () => {
       );
     });
 
+    it("offers no engine choice while the pack is installed but turned off", async () => {
+      // Pack coupé : Colibrì ne sert aucun modèle, le choix serait sans effet.
+      const { simulator } = setup(withPack({ enabled: false, active: false }));
+      await loadedCard();
+      await waitFor(() =>
+        expect(simulator.callsTo("colibri_status").length).toBeGreaterThan(0),
+      );
+      expect(screen.queryByTestId("model-engines")).toBeNull();
+      expect(simulator.callsTo("model_engines")).toEqual([]);
+    });
+
+    it("follows the pack turned off, on or removed elsewhere, from the event of the engine alone", async () => {
+      // La section Colibrì (Settings › General) n'est pas montée ici :
+      // l'onglet Models écoute lui-même l'événement du pack.
+      const { simulator, backend } = setup(withPack());
+      await screen.findByTestId("model-engines");
+      const reads = simulator.callsTo("colibri_status").length;
+      const emit = (pack: Partial<ColibriStatus>) =>
+        simulator.emitEvent("engine-colibri", {
+          ...backend.engine.colibri,
+          ...pack,
+        } satisfies ColibriStatus);
+      await emit({ enabled: false, active: false });
+      await waitFor(() =>
+        expect(screen.queryByTestId("model-engines")).toBeNull(),
+      );
+      await emit({ enabled: true, active: true });
+      await screen.findByTestId("model-engines");
+      await emit({ phase: "absent", active: false, installedBytes: null });
+      await waitFor(() =>
+        expect(screen.queryByTestId("model-engines")).toBeNull(),
+      );
+      expect(simulator.callsTo("colibri_status")).toHaveLength(reads);
+    });
+
     it("offers no engine choice without a model Colibrì can run", async () => {
       const { simulator } = setup((backend) => {
         withPack()(backend);

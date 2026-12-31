@@ -25,6 +25,7 @@ import { CopyButton } from "@/components/CopyButton";
 import { ExternalLink } from "@/components/ExternalLink";
 import { DownloadProgress } from "@/components/hub/DownloadProgress";
 import { FitPill, Footprint } from "@/components/hub/ModelBits";
+import { useColibriStatus } from "@/hooks/useColibriStatus";
 import {
   CARD,
   PRIMARY_BUTTON,
@@ -43,7 +44,7 @@ import {
 } from "@/hooks/useHub";
 import { useT } from "@/i18n";
 import { formatBytes } from "@/i18n/format";
-import { colibriStatusKey, engineModelsDirKey } from "@/lib/engine";
+import { engineModelsDirKey } from "@/lib/engine";
 import {
   formatContext,
   hasGpu,
@@ -51,7 +52,7 @@ import {
   isActiveDownload,
   repoParams,
 } from "@/lib/hub";
-import { colibriStatus, engineModelsDir, errorMessage } from "@/lib/ipc";
+import { engineModelsDir, errorMessage } from "@/lib/ipc";
 import { displayTag } from "@/lib/modelNames";
 
 /** Versions montrées avant « Show all ». */
@@ -346,13 +347,18 @@ const SETTINGS_LINK =
 /**
  * Ce que le pack Colibrì change pour une version lue sur le disque, d'après
  * son état : pas installé, invitation et lien vers les réglages du moteur ;
- * installé et activé, il servira ce modèle ; installé mais désactivé, le
- * dire, avec le même lien. Rien sur un système sans pack, ni tant que l'état
- * n'est pas lu (ou illisible).
+ * installé et activé, il sert ce modèle QUAND il ne tient pas en mémoire
+ * (le moteur décide au lancement : jamais « Colibrì fera tourner ce
+ * modèle ») ; installé mais désactivé, le dire, avec le même lien. Dans les
+ * deux premiers cas, ce qu'un modèle servi par Colibrì ne fait pas
+ * (conversation seulement). Rien sur un système sans pack, ni tant que l'état
+ * n'est pas lu (ou illisible). L'état suit l'événement du moteur
+ * (useColibriStatus) : un pack installé pendant que la fiche est ouverte se
+ * voit aussitôt.
  */
 function ColibriNotice() {
   const t = useT();
-  const pack = useQuery({ queryKey: colibriStatusKey, queryFn: colibriStatus });
+  const pack = useColibriStatus();
   const status = pack.data;
   if (!status?.supported) return null;
   const settings = (text: string) => (
@@ -374,7 +380,9 @@ function ColibriNotice() {
       className="mt-1.5 text-neutral-600 dark:text-neutral-300"
     >
       {state === "active" ? (
-        t("hub.versions.colibriActive")
+        <>
+          {t("hub.versions.colibriActive")} {t("hub.versions.colibriOnly")}
+        </>
       ) : state === "off" ? (
         <>
           {t("hub.versions.colibriOff")}{" "}
@@ -382,7 +390,7 @@ function ColibriNotice() {
         </>
       ) : (
         <>
-          {t("hub.versions.colibriOffer")}{" "}
+          {t("hub.versions.colibriOffer")} {t("hub.versions.colibriOnly")}{" "}
           {settings(t("hub.versions.colibriInstall"))}
         </>
       )}

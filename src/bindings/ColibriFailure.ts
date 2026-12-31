@@ -12,7 +12,7 @@ model: string,
 /**
  * Code stable : `importIo`, `importLaunch`, `importFailed`,
  * `importTimeout`, `importIncomplete`, `launch`, `died`, `engineDown`,
- * `notOurs`.
+ * `notOurs`, `readyTimeout`.
  */
 code: string, 
 /**

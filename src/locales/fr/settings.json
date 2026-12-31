@@ -125,6 +125,7 @@
     "colibri": {
       "title": "Modèles plus gros que la mémoire (Colibrì)",
       "offer": "Fait tourner des modèles plus gros que la mémoire de cet ordinateur en lisant leurs experts sur le disque. Téléchargement facultatif d'environ {size}.",
+      "conversationOnly": "Un modèle servi par Colibrì ne répond qu'aux conversations : ni Atelier, ni Étudier, ni Correction, ni images jointes, ni autocomplétion.",
       "thirdParty": "Colibrì est un logiciel tiers de Vincenzo Fornaro, sous licence Apache-2.0. ChatonLM le télécharge depuis la page de publication de son auteur sur GitHub et vérifie ses empreintes. Ses programmes ne sont pas signés.",
       "project": "Colibrì sur GitHub",
       "stale": "Le pack Colibrì de cet ordinateur est celui d'une autre version. Installez-le de nouveau pour utiliser Colibrì.",
@@ -142,6 +143,7 @@
       "active": "Activé : les modèles plus gros que la mémoire peuvent tourner avec Colibrì.",
       "off": "Coupé : Colibrì n'est pas utilisé.",
       "sessionFailure": "Colibrì n'a pas pu démarrer pendant cette session ({model}) : {detail}",
+      "sessionFailureNoDetail": "Colibrì n'a pas pu démarrer pendant cette session ({model}).",
       "sessionFailureHint": "Le moteur intégré fait tourner ces modèles jusqu'au redémarrage de ChatonLM, ou jusqu'à ce que Colibrì soit désactivé puis réactivé.",
       "installed": "Version {version} installée ({size}).",
       "remove": "Retirer",
@@ -152,7 +154,7 @@
         "extraction": "Le pack Colibrì n'a pas pu être décompressé en sécurité : rien n'a été installé.",
         "verification": "Le pack Colibrì ne correspond pas à sa propre liste de fichiers : rien n'a été installé.",
         "missingLibrary": "Colibrì a besoin de la bibliothèque du système {library}, absente de cet ordinateur. Installez-la (paquet libgomp1 ou libgomp, selon la distribution), puis réessayez.",
-        "cancelled": "Téléchargement arrêté. Le relancer reprend là où il s'est arrêté.",
+        "cancelled": "Installation arrêtée. La relancer reprend là où elle s'est arrêtée.",
         "io": "Le pack Colibrì n'a pas pu être écrit sur le disque."
       },
       "detail": "Détails : {detail}",

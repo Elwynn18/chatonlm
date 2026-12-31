@@ -214,12 +214,26 @@ impl Session {
 
     /// Classe une erreur d'une requête de cette session : coupure d'un
     /// modèle déchargé à la demande → [`LlmError::Cancelled`] ; distant :
-    /// table propre aux fournisseurs ([`remote::classify`]).
+    /// table propre aux fournisseurs ([`remote::classify`]). Modèle servi
+    /// par Colibrì : une erreur qui peut venir de son moteur fait vérifier
+    /// le serveur (hors de cet appel).
     pub fn error(&self, error: InferenceError) -> LlmError {
         if error == InferenceError::Cancelled {
             return LlmError::Cancelled;
         }
         if !self.remote {
+            // Colibrì : son moteur est peut-être tombé (le serveur, lui,
+            // répond encore) ; vérifié en tâche de fond, le modèle est
+            // arrêté s'il l'est (`Lease::failure_probe`).
+            if let Some(probe) = self
+                .lease
+                .as_ref()
+                .and_then(|lease| lease.failure_probe(&error))
+            {
+                crate::process::spawn_task(async move {
+                    probe.await;
+                });
+            }
             let cut = matches!(
                 error,
                 InferenceError::Interrupted(_) | InferenceError::Connect(_)

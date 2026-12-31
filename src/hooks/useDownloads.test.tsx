@@ -15,6 +15,7 @@ import type { HubDownload } from "@/bindings/HubDownload";
 import { hubInstalledKey } from "@/hooks/useHub";
 import { modelsKey } from "@/hooks/useModels";
 import { outdatedKey } from "@/hooks/useOutdatedModels";
+import { modelEnginesKey } from "@/lib/engine";
 import { fakeBackend } from "@/test/backend";
 import { renderHub } from "@/test/renderHub";
 import { installSimulator, type Simulator } from "@/test/simulator";
@@ -114,6 +115,7 @@ describe("useDownloads", () => {
     await waitFor(() => expect(simulator.listening("hub-downloads")).toBe(1));
     client.setQueryData(modelsKey, []);
     client.setQueryData(hubInstalledKey, []);
+    client.setQueryData(modelEnginesKey, []);
     await simulator.emitEvent("hub-downloads", [download({ completed: 50 })]);
     await waitFor(() => expect(probe()).toBe("downloading:50"));
     expect(client.getQueryState(modelsKey)?.isInvalidated).toBe(false);
@@ -123,6 +125,8 @@ describe("useDownloads", () => {
     await waitFor(() => expect(probe()).toBe("done:100"));
     expect(client.getQueryState(modelsKey)?.isInvalidated).toBe(true);
     expect(client.getQueryState(hubInstalledKey)?.isInvalidated).toBe(true);
+    // Carte « Engine » des réglages : le modèle installé s'y ajoute.
+    expect(client.getQueryState(modelEnginesKey)?.isInvalidated).toBe(true);
 
     // Le même état reçu de nouveau : rien à relire.
     client.setQueryData(modelsKey, []);

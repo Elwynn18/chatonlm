@@ -200,7 +200,9 @@ pub async fn hub_delete_model(
 }
 
 /// Arrête le processus du modèle, puis le supprime avec ses journaux du
-/// moteur (relecture L5a, M3).
+/// moteur (relecture L5a, M3) et son dossier importé pour Colibrì
+/// (`<données>/engine/colibri/models/<clé>`, qui restait jusqu'au retrait
+/// du pack).
 async fn delete_model(
     engine: &crate::engine::Engine,
     store: &Store,
@@ -218,6 +220,10 @@ async fn delete_model(
     unload_then(engine, model, async {
         installed::delete(store, data_dir, model, reserved).await?;
         engine.remove_logs(&canonical);
+        // Hors du fil asynchrone : sous Windows, un fichier encore tenu un
+        // instant est réessayé.
+        let (engine, id) = (engine.clone(), canonical.clone());
+        let _ = tokio::task::spawn_blocking(move || engine.remove_colibri_import(&id)).await;
         Ok(())
     })
     .await
@@ -300,6 +306,62 @@ mod engine_tests {
         assert!(!log_of(GONE).exists());
         assert!(!old.exists());
         assert!(log_of(KEPT).is_file());
+        bench.shutdown().await;
+    }
+
+    /// Le dossier importé pour Colibrì d'un modèle supprimé part avec lui ;
+    /// celui d'un autre modèle reste. Un lien n'est jamais suivi : si le
+    /// dossier du modèle est un lien, seul le lien part, pas ce qu'il
+    /// désigne.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_colibri_import_of_a_deleted_model_goes_with_it() {
+        use crate::engine::colibri::import::dir_name;
+        const GONE: &str = "test/Gone-GGUF:Q4_K_M";
+        const KEPT: &str = "test/Kept-GGUF:Q4_K_M";
+        const LINKED: &str = "test/Linked-GGUF:Q4_K_M";
+        let bench = crate::llm::testing::FakeBench::new(&[
+            (GONE, "simple"),
+            (KEPT, "simple"),
+            (LINKED, "simple"),
+        ]);
+        let engine = bench.engine();
+        let models = engine.colibri().root().join("models");
+        for id in [GONE, KEPT] {
+            let dir = models.join(dir_name(id));
+            std::fs::create_dir_all(dir.join("nested")).unwrap();
+            std::fs::write(dir.join("gguf.json"), "{}").unwrap();
+        }
+        // Dossier hors des imports, désigné par un lien à la place du
+        // dossier du troisième modèle.
+        let outside = bench.dir().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("precious"), "kept").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, models.join(dir_name(LINKED))).unwrap();
+        let delete = async |id: &str| {
+            delete_model(
+                engine,
+                bench.store(),
+                &bench.dir().join("data"),
+                id,
+                &bench.access.downloads().reserved(),
+            )
+            .await
+            .unwrap();
+        };
+        delete(GONE).await;
+        assert!(!models.join(dir_name(GONE)).exists());
+        assert!(models.join(dir_name(KEPT)).join("gguf.json").is_file());
+        delete(LINKED).await;
+        #[cfg(unix)]
+        assert!(
+            std::fs::symlink_metadata(models.join(dir_name(LINKED))).is_err(),
+            "the link itself is removed"
+        );
+        assert!(outside.join("precious").is_file(), "nothing followed");
+        // L'autre part à son tour, avec le modèle.
+        delete(KEPT).await;
+        assert!(!models.join(dir_name(KEPT)).exists());
         bench.shutdown().await;
     }
 

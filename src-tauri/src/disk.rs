@@ -58,18 +58,58 @@ impl DiskKind {
 
     /// Type d'après ce que Windows dit d'un volume : son bus est NVMe
     /// (`BusTypeNvme`), sinon ses lectures paient un déplacement de tête
-    /// (`IncursSeekPenalty` : disque dur) ou non (SSD). Rien de lu :
-    /// `Unknown`. Logique pure, essayée sous Linux.
+    /// (`IncursSeekPenalty` : disque dur) ou non (SSD). Derrière un pilote
+    /// RAID (`BusTypeRAID` : Intel RST ou VMD, AMD RAID), le bus ne dit pas
+    /// ce qu'est le disque : sans déplacement de tête, c'est un SSD qui est
+    /// très souvent un NVMe, donc `Unknown` (aucun avertissement) plutôt
+    /// qu'un « pas sur un SSD NVMe » dit à tort ; un disque dur y reste un
+    /// disque dur. Rien de lu : `Unknown`. Logique pure, essayée sous Linux.
     #[cfg_attr(
         not(windows),
         allow(dead_code, reason = "appelé par disk/windows.rs ; essayé partout")
     )]
-    pub fn from_windows(nvme_bus: Option<bool>, seek_penalty: Option<bool>) -> DiskKind {
-        match (nvme_bus, seek_penalty) {
-            (Some(true), _) => DiskKind::Nvme,
+    pub fn from_windows(bus: Option<WindowsBus>, seek_penalty: Option<bool>) -> DiskKind {
+        match (bus, seek_penalty) {
+            (Some(WindowsBus::Nvme), _) => DiskKind::Nvme,
             (_, Some(true)) => DiskKind::Hdd,
+            (Some(WindowsBus::Raid), Some(false)) => DiskKind::Unknown,
             (_, Some(false)) => DiskKind::Ssd,
             (_, None) => DiskKind::Unknown,
+        }
+    }
+}
+
+/// Bus de la carte d'un volume sous Windows (`STORAGE_BUS_TYPE`), pour ce
+/// qui compte ici.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "lu par disk/windows.rs ; essayé partout")
+)]
+pub enum WindowsBus {
+    /// `BusTypeNvme`.
+    Nvme,
+    /// `BusTypeRAID` : pilote RAID, qui cache le bus réel du disque.
+    Raid,
+    /// SATA, USB, carte mémoire…
+    Other,
+}
+
+impl WindowsBus {
+    /// `BusTypeRAID` et `BusTypeNvme` de `STORAGE_BUS_TYPE` (winioctl.h).
+    const RAID: i32 = 8;
+    const NVME: i32 = 17;
+
+    /// Bus d'après la valeur `BusType` lue dans le descripteur de la carte.
+    #[cfg_attr(
+        not(windows),
+        allow(dead_code, reason = "appelé par disk/windows.rs ; essayé partout")
+    )]
+    pub fn of(bus_type: i32) -> WindowsBus {
+        match bus_type {
+            Self::NVME => WindowsBus::Nvme,
+            Self::RAID => WindowsBus::Raid,
+            _ => WindowsBus::Other,
         }
     }
 }
@@ -124,13 +164,38 @@ mod tests {
     #[test]
     fn windows_properties_tell_the_kind() {
         use DiskKind::*;
-        assert_eq!(DiskKind::from_windows(Some(true), Some(false)), Nvme);
-        assert_eq!(DiskKind::from_windows(Some(true), None), Nvme);
-        assert_eq!(DiskKind::from_windows(Some(false), Some(false)), Ssd);
+        let (nvme, other) = (Some(WindowsBus::Nvme), Some(WindowsBus::Other));
+        assert_eq!(DiskKind::from_windows(nvme, Some(false)), Nvme);
+        assert_eq!(DiskKind::from_windows(nvme, None), Nvme);
+        assert_eq!(DiskKind::from_windows(other, Some(false)), Ssd);
         assert_eq!(DiskKind::from_windows(None, Some(false)), Ssd);
-        assert_eq!(DiskKind::from_windows(Some(false), Some(true)), Hdd);
-        assert_eq!(DiskKind::from_windows(Some(false), None), Unknown);
+        assert_eq!(DiskKind::from_windows(other, Some(true)), Hdd);
+        assert_eq!(DiskKind::from_windows(other, None), Unknown);
         assert_eq!(DiskKind::from_windows(None, None), Unknown);
+    }
+
+    /// Derrière un pilote RAID (Intel RST ou VMD, AMD), un disque sans
+    /// déplacement de tête est très souvent un NVMe que le bus cache :
+    /// inconnu (aucun avertissement « pas sur un SSD NVMe »), jamais « SSD
+    /// d'un autre bus » ; un disque dur y reste un disque dur.
+    #[test]
+    fn a_raid_bus_without_seek_penalty_is_unknown() {
+        use DiskKind::*;
+        let raid = Some(WindowsBus::Raid);
+        assert_eq!(DiskKind::from_windows(raid, Some(false)), Unknown);
+        assert_eq!(DiskKind::from_windows(raid, Some(true)), Hdd);
+        assert_eq!(DiskKind::from_windows(raid, None), Unknown);
+        // Aucun avis de disque lent pour ce cas.
+        assert_eq!(
+            crate::engine::options::slow_disk(true, DiskKind::from_windows(raid, Some(false))),
+            None
+        );
+        // Valeurs de `STORAGE_BUS_TYPE`.
+        assert_eq!(WindowsBus::of(17), WindowsBus::Nvme);
+        assert_eq!(WindowsBus::of(8), WindowsBus::Raid);
+        for sata_usb_sd in [11, 7, 12, 0] {
+            assert_eq!(WindowsBus::of(sata_usb_sd), WindowsBus::Other);
+        }
     }
 
     /// Le type se lit aussi pour un dossier pas encore créé, sans erreur.

@@ -1,7 +1,8 @@
 // Carte « Engine » de l'onglet Models des réglages (propre à ChatonLM) :
 // moteur choisi par modèle, « Auto », « llama.cpp » ou « Colibrì ». Montrée
-// seulement quand le pack Colibrì est installé (état du pack) et pour les
-// modèles installés dont l'architecture est servie par Colibrì (liste donnée
+// seulement quand le pack Colibrì est installé ET activé (état du pack, suivi
+// par l'événement du moteur : useColibriStatus ; coupé, Colibrì ne sert aucun
+// modèle et le choix n'aurait pas d'effet) et pour les modèles installés dont l'architecture est servie par Colibrì (liste donnée
 // par le moteur : la table des architectures n'est pas recopiée ici). Chaque
 // choix est enregistré aussitôt (« Saved » de la page) ; le moteur décharge
 // alors le modèle s'il est en mémoire et libre, pour qu'il soit relancé par
@@ -12,15 +13,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import type { ModelEnginePreference } from "@/bindings/ModelEnginePreference";
 import { ModelLabel } from "@/components/ModelLabel";
+import { useColibriStatus } from "@/hooks/useColibriStatus";
 import { runningModelsKey } from "@/hooks/useRunningModels";
 import { type TFunction, useT } from "@/i18n";
-import { colibriStatusKey, modelEnginesKey } from "@/lib/engine";
-import {
-  colibriStatus,
-  errorMessage,
-  modelEngines,
-  setModelEngine,
-} from "@/lib/ipc";
+import { modelEnginesKey } from "@/lib/engine";
+import { errorMessage, modelEngines, setModelEngine } from "@/lib/ipc";
 import { shortModelName } from "@/lib/modelNames";
 
 const MUTED = "text-sm/6 text-zinc-500 dark:text-zinc-400";
@@ -58,9 +55,12 @@ export function ModelEngines({
   const queryClient = useQueryClient();
   const titleId = useId();
   const descriptionId = useId();
-  const pack = useQuery({ queryKey: colibriStatusKey, queryFn: colibriStatus });
+  const pack = useColibriStatus();
+  // Installé et activé : pack coupé, la carte part (rien à régler).
   const installed =
-    pack.data?.supported === true && pack.data.phase === "installed";
+    pack.data?.supported === true &&
+    pack.data.phase === "installed" &&
+    pack.data.enabled;
   const engines = useQuery({
     queryKey: modelEnginesKey,
     queryFn: modelEngines,

@@ -9,7 +9,7 @@ use serde::Serialize;
 use tauri::{AppHandle, State};
 use ts_rs::TS;
 
-use crate::engine::colibri::{Colibri, ColibriStatus};
+use crate::engine::colibri::{Colibri, ColibriPhase, ColibriStatus};
 use crate::engine::cuda::{Cuda, CudaStatus};
 use crate::engine::{ColibriFailure, Engine};
 use crate::error::AppResult;
@@ -174,7 +174,32 @@ pub async fn colibri_failures(engine: State<'_, Engine>) -> AppResult<Vec<Colibr
 /// système sans pack. La suite (progression, échec par code) vient par
 /// l'événement `engine-colibri`.
 #[tauri::command]
-pub async fn colibri_install(colibri: State<'_, Colibri>, accept: bool) -> AppResult<()> {
+pub async fn colibri_install(
+    engine: State<'_, Engine>,
+    colibri: State<'_, Colibri>,
+    accept: bool,
+) -> AppResult<()> {
+    install_colibri(&engine, &colibri, accept).await
+}
+
+/// Voir [`colibri_install`]. Une installation qui va commencer (accord
+/// donné, rien en cours) décharge d'abord le modèle que Colibrì sert, comme
+/// le retrait : le dossier du pack est remplacé à la fin (sous Windows, un
+/// fichier ouvert ne se remplace pas, et le serveur lancé depuis l'ancien
+/// dossier ne doit pas lui survivre). Les modèles de `llama-server` ne sont
+/// pas touchés. Un second appel pendant le téléchargement ne décharge rien.
+pub(crate) async fn install_colibri(
+    engine: &Engine,
+    colibri: &Colibri,
+    accept: bool,
+) -> AppResult<()> {
+    let idle = matches!(
+        colibri.status().phase,
+        ColibriPhase::Absent | ColibriPhase::Installed
+    );
+    if accept && idle {
+        engine.unload_colibri().await;
+    }
     colibri.install(accept).await
 }
 
@@ -214,15 +239,26 @@ pub async fn colibri_set_enabled(
 /// `llama-server` ne sont pas touchés (au contraire de `cuda_remove`, qui
 /// gèle tout le moteur : ses bibliothèques sont chargées par chaque
 /// processus). Un lancement par Colibrì commencé juste avant échoue ou se
-/// replie sur `llama-server`.
+/// replie sur `llama-server`. L'état passe à « retrait » dès le début
+/// (avant le déchargement, qui peut durer), et une seconde demande pendant
+/// la première (double clic) ne lance pas un second retrait : elle attend
+/// la fin du premier.
 #[tauri::command]
 pub async fn colibri_remove(
     engine: State<'_, Engine>,
     colibri: State<'_, Colibri>,
 ) -> AppResult<()> {
-    colibri.pack().set_removing(true);
+    remove_colibri(&engine, &colibri).await
+}
+
+/// Voir [`colibri_remove`].
+pub(crate) async fn remove_colibri(engine: &Engine, colibri: &Colibri) -> AppResult<()> {
+    let Some(removal) = colibri.begin_removal() else {
+        colibri.removal_done().await;
+        return Ok(());
+    };
     engine.unload_colibri().await;
-    let removed = colibri.remove().await;
+    let removed = colibri.finish_removal(removal).await;
     engine.colibri_reset();
     removed
 }
@@ -297,5 +333,134 @@ mod tests {
             status_of(true, None, Some(&card), true, "/l".into(), Some("x".into())).backend,
             EngineBackend::Cpu
         );
+    }
+}
+
+/// Pack Colibrì et moteur ensemble (faux Colibrì : Unix).
+#[cfg(all(test, unix))]
+mod colibri_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::engine::ServedBy;
+    use crate::engine::colibri::manager::Sources;
+    use crate::engine::colibri::serve_tests::fake_settings;
+    use crate::engine::tests::{Bench, alive, bench_with, dead, kept};
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+
+    /// Moteur d'essai servi par le faux Colibrì, et le gestionnaire du même
+    /// pack (aucun téléchargement : place libre nulle) ; états émis notés.
+    fn bench() -> (Bench, Colibri, Arc<parking_lot::Mutex<Vec<ColibriStatus>>>) {
+        let mut pack = None;
+        let bench = bench_with(|config| {
+            fake_settings(config, true);
+            pack = Some(config.colibri.pack.clone());
+        });
+        let emitted = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let noted = emitted.clone();
+        let colibri = Colibri::with_sources(
+            pack.unwrap(),
+            move |status| noted.lock().push(status.clone()),
+            Sources {
+                free_space: Some(0),
+                ..Sources::default()
+            },
+        );
+        (bench, colibri, emitted)
+    }
+
+    /// Installer (ou réinstaller) le pack décharge d'abord le modèle que
+    /// Colibrì sert ; sans l'accord, rien n'est touché.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn installing_the_pack_first_unloads_the_model_colibri_serves() {
+        let (bench, colibri, _) = bench();
+        let id = bench.install("simple", GIB);
+        let llama = bench.install("other", GIB);
+        bench.set_arch(&llama, "llama");
+        let lease = bench.engine.ensure(&id, kept()).await.unwrap();
+        assert_eq!(lease.served_by, ServedBy::Colibri);
+        drop(lease);
+        let pid = bench.engine.pid_of(&id).unwrap();
+        // Sans accord : refusé, le modèle reste.
+        assert!(
+            install_colibri(&bench.engine, &colibri, false)
+                .await
+                .is_err()
+        );
+        assert!(alive(pid));
+        assert_eq!(bench.engine.running().len(), 1);
+        // Avec : le modèle servi par Colibrì part avant tout (l'installation
+        // elle-même s'arrête ici faute de place : rien n'est téléchargé).
+        install_colibri(&bench.engine, &colibri, true)
+            .await
+            .unwrap();
+        assert!(dead(pid).await);
+        assert!(bench.engine.running().is_empty());
+        assert_eq!(
+            colibri.status().error,
+            Some(crate::engine::colibri::manager::ColibriError::Space)
+        );
+        bench.engine.shutdown().await;
+    }
+
+    /// Double clic sur « Remove » : l'état dit « retrait » dès le début
+    /// (avant la fin du déchargement), la seconde demande ne lance pas un
+    /// second retrait et ne finit qu'une fois le premier fini (le serveur
+    /// arrêté, le dossier effacé).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_removal_waits_for_the_first() {
+        let (bench, colibri, emitted) = bench();
+        // Serveur sourd à l'arrêt poli : le déchargement dure (2 s).
+        let id = bench.install("hang", GIB);
+        drop(bench.engine.ensure(&id, kept()).await.unwrap());
+        let pid = bench.engine.pid_of(&id).unwrap();
+        let root = colibri.pack().root().to_path_buf();
+        assert!(root.join("models").is_dir());
+        let first = {
+            let (engine, colibri) = (bench.engine.clone(), colibri.clone());
+            tokio::spawn(async move { remove_colibri(&engine, &colibri).await })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(alive(pid), "still unloading");
+        assert_eq!(colibri.status().phase, ColibriPhase::Removing);
+        assert!(colibri.pack().removing());
+        // Seconde demande pendant la première.
+        remove_colibri(&bench.engine, &colibri).await.unwrap();
+        assert!(!alive(pid), "the second request waited for the unloading");
+        assert!(!root.exists(), "and for the removal");
+        assert!(!colibri.pack().removing());
+        first.await.unwrap().unwrap();
+        assert_eq!(colibri.status().phase, ColibriPhase::Absent);
+        // Un seul retrait : l'état n'est entré qu'une fois en « retrait ».
+        let phases: Vec<ColibriPhase> = emitted.lock().iter().map(|s| s.phase).collect();
+        let entries = phases
+            .iter()
+            .zip(std::iter::once(&ColibriPhase::Absent).chain(phases.iter()))
+            .filter(|(now, before)| {
+                **now == ColibriPhase::Removing && **before != ColibriPhase::Removing
+            })
+            .count();
+        assert_eq!(entries, 1, "{phases:?}");
+        bench.engine.shutdown().await;
+    }
+
+    /// L'interrupteur basculé pendant un retrait est sans effet (sa marque
+    /// serait écrite dans le dossier en cours d'effacement, et le pack
+    /// resterait « coupé » après le retrait).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_switch_does_nothing_during_a_removal() {
+        let (bench, colibri, _) = bench();
+        let removal = colibri.begin_removal().unwrap();
+        assert!(colibri.begin_removal().is_none(), "one removal at a time");
+        colibri.set_enabled(false).unwrap();
+        drop(removal);
+        assert!(colibri.pack().enabled());
+        assert_eq!(colibri.status().phase, ColibriPhase::Absent);
+        // Hors d'un retrait, il bascule.
+        colibri.set_enabled(false).unwrap();
+        assert!(!colibri.pack().enabled());
+        bench.engine.shutdown().await;
     }
 }

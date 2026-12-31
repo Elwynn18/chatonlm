@@ -823,6 +823,23 @@ describe("loading the model into memory", () => {
       expect(screen.queryByTestId("loading-slow-disk")).toBeNull(),
     );
     expect(loadingLine()).not.toBeNull();
+    // De nouveau l'avis (contrôle), puis un AUTRE modèle EN CHARGEMENT sur
+    // un disque lent (une autre conversation, un bot) : l'avis n'est pas
+    // celui du modèle de cette conversation, rien n'est dit ici.
+    backend.running = [
+      runningModel(THINKER, { state: "loading", slowDisk: "ssd" }),
+    ];
+    await simulator.emitEvent("engine-models", backend.running);
+    await screen.findByTestId("loading-slow-disk");
+    backend.running = [
+      runningModel(THINKER, { state: "loading", slowDisk: null }),
+      runningModel(SEER, { state: "loading", slowDisk: "hdd" }),
+    ];
+    await simulator.emitEvent("engine-models", backend.running);
+    await waitFor(() =>
+      expect(screen.queryByTestId("loading-slow-disk")).toBeNull(),
+    );
+    expect(loadingLine()).not.toBeNull();
     await replay.finish();
     await replyEnded();
   }, 30_000);

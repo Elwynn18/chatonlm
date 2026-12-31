@@ -298,6 +298,10 @@ pub fn environment(
     set("COLI_VK_SHADERS", runtime.shaders_dir.as_os_str());
     set("PYTHONNOUSERSITE", OsStr::new("1"));
     set("PYTHONDONTWRITEBYTECODE", OsStr::new("1"));
+    // Le moteur ne garde pas la conversation sur le disque : sans cela il
+    // écrit son contexte dans le dossier du modèle ([`KV_FILE`]) et le
+    // reprend au lancement suivant, dans une autre conversation.
+    set("KVSAVE", OsStr::new("0"));
     if let Some(key) = api_key {
         set("COLI_API_KEY", OsStr::new(key));
     }
@@ -404,6 +408,17 @@ pub fn tail(log: &str) -> String {
     }
 }
 
+/// Contexte de conversation que le moteur de Colibrì sauve dans le dossier
+/// du modèle importé quand `KVSAVE` ne vaut pas 0.
+pub const KV_FILE: &str = ".coli_kv";
+
+/// Efface un contexte de conversation resté dans le dossier importé (pack
+/// lancé avant que la sauvegarde soit coupée, ou moteur qui l'ignorerait) :
+/// une conversation ne reprend jamais celle d'un lancement précédent.
+pub fn forget_conversation(import: &Path) {
+    let _ = std::fs::remove_file(import.join(KV_FILE));
+}
+
 const TAIL_LINES: usize = 4;
 const TAIL_CHARS: usize = 600;
 
@@ -481,6 +496,7 @@ pub(in crate::engine) async fn spawn(
         .write(true)
         .truncate(true)
         .open(&log)?;
+    forget_conversation(import);
     // Un fichier d'arrêt laissé par un serveur précédent du même port.
     let stop_file = stop_file(&dirs.tmp(), port);
     let _ = std::fs::remove_file(&stop_file);
@@ -567,6 +583,20 @@ pub(in crate::engine) async fn wait_ready(
 mod tests {
     use super::*;
 
+    /// Un contexte sauvé par un lancement précédent part avant le suivant ;
+    /// le reste du dossier importé est gardé.
+    #[test]
+    fn a_saved_conversation_is_forgotten_before_a_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(KV_FILE), b"tokens").unwrap();
+        std::fs::write(dir.path().join("gguf.json"), b"{}").unwrap();
+        forget_conversation(dir.path());
+        assert!(!dir.path().join(KV_FILE).exists());
+        assert!(dir.path().join("gguf.json").is_file());
+        // Rien à effacer : sans effet.
+        forget_conversation(dir.path());
+    }
+
     fn runtime(root: &Path) -> ColibriRuntime {
         ColibriRuntime {
             version: "2.5.0".into(),
@@ -623,6 +653,7 @@ mod tests {
             ("COLI_SETUP_HOME", "/d/engine/colibri/run/setup"),
             ("COLI_EVENT_LOG", "/d/logs/colibri-gpu.log"),
             ("COLIBRI_TERMINAL", "1"),
+            ("KVSAVE", "0"),
             ("COLI_ENGINE_DIR", "/d/engine/colibri/2.5.0/engine"),
             ("COLI_VK_SHADERS", "/d/engine/colibri/2.5.0/engine/shaders"),
             ("COLI_API_KEY", "s3cret"),
@@ -686,6 +717,7 @@ mod tests {
                 "COLI_SETUP_HOME",
                 "COLI_VK_SHADERS",
                 "HOME",
+                "KVSAVE",
                 "LANG",
                 "LOCALAPPDATA",
                 "PATH",

@@ -125,6 +125,7 @@
     "colibri": {
       "title": "Models larger than memory (Colibrì)",
       "offer": "Runs models larger than this computer's memory by reading their experts from the disk. Optional download of about {size}.",
+      "conversationOnly": "A model run by Colibrì only answers conversations: no Workshop, Study, Proofread, attached images or autocomplete.",
       "thirdParty": "Colibrì is third-party software by Vincenzo Fornaro, under the Apache-2.0 license. ChatonLM downloads it from its author's release page on GitHub and checks its fingerprints. Its programs are not signed.",
       "project": "Colibrì on GitHub",
       "stale": "The Colibrì pack on this computer is for another version. Install it again to use Colibrì.",
@@ -142,6 +143,7 @@
       "active": "On: models larger than memory can run with Colibrì.",
       "off": "Off: Colibrì is not used.",
       "sessionFailure": "Colibrì could not start during this session ({model}): {detail}",
+      "sessionFailureNoDetail": "Colibrì could not start during this session ({model}).",
       "sessionFailureHint": "The built-in engine runs these models until ChatonLM restarts, or until Colibrì is turned off and on again.",
       "installed": "Version {version} installed ({size}).",
       "remove": "Remove",
@@ -152,7 +154,7 @@
         "extraction": "The Colibrì pack couldn't be unpacked safely: nothing was installed.",
         "verification": "The Colibrì pack doesn't match its own file list: nothing was installed.",
         "missingLibrary": "Colibrì needs the system library {library}, which is missing on this computer. Install it (package libgomp1 or libgomp, depending on the distribution), then try again.",
-        "cancelled": "Download stopped. Starting it again resumes where it stopped.",
+        "cancelled": "Installation stopped. Starting it again resumes where it stopped.",
         "io": "The Colibrì pack couldn't be written to the disk."
       },
       "detail": "Details: {detail}",

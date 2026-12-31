@@ -574,8 +574,7 @@ pub fn repo_view_with(
     // lus) ; une fois le modèle installé, le moteur retranche le tenseur
     // (`engine::estimate`, `gguf::meta::on_demand_bytes`).
     let reads_on_demand = reads_on_demand(repo, header);
-    let experts = header.is_some_and(GgufFacts::mixture_of_experts)
-        || fit::experts_hint(repo.architecture.as_deref(), repo.repo_name());
+    let experts = fit::sparse_experts(header, repo.architecture.as_deref(), repo.repo_name());
     let mut quants: Vec<HubQuant> = versions
         .iter()
         .map(|version| {
@@ -1372,6 +1371,21 @@ mod tests {
         assert_eq!(fit_of(&dense, None), Some(HubFit::TooLarge));
         assert_eq!(fit_of(&moe, None), Some(HubFit::Disk));
         assert_eq!(fit_of(&moe, Some(&none)), Some(HubFit::Disk));
+        // L'en-tête dit que TOUS les experts servent à chaque jeton : lu en
+        // entier, donc trop gros, même si le nom annonce des experts ; une
+        // partie seulement : lu sur le disque.
+        let all_used = GgufFacts {
+            expert_count: Some(8),
+            expert_used_count: Some(8),
+            ..experts.clone()
+        };
+        let part_used = GgufFacts {
+            expert_used_count: Some(2),
+            ..all_used.clone()
+        };
+        assert_eq!(fit_of(&moe, Some(&all_used)), Some(HubFit::TooLarge));
+        assert_eq!(fit_of(&dense, Some(&all_used)), Some(HubFit::TooLarge));
+        assert_eq!(fit_of(&dense, Some(&part_used)), Some(HubFit::Disk));
         // Au-delà du double de la mémoire : trop gros, même en experts.
         let huge = single("Qwen/Qwen3-200B-A8B-GGUF", 200_000_000_000, 120 << 30);
         assert_eq!(fit_of(&huge, Some(&experts)), Some(HubFit::TooLarge));

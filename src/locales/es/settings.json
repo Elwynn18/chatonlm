@@ -125,6 +125,7 @@
     "colibri": {
       "title": "Modelos más grandes que la memoria (Colibrì)",
       "offer": "Ejecuta modelos más grandes que la memoria de este equipo leyendo sus expertos desde el disco. Descarga opcional de unos {size}.",
+      "conversationOnly": "Un modelo ejecutado por Colibrì solo responde a conversaciones: ni Taller, ni Estudiar, ni Corrección, ni imágenes adjuntas, ni autocompletado.",
       "thirdParty": "Colibrì es un programa de terceros de Vincenzo Fornaro, bajo la licencia Apache-2.0. ChatonLM lo descarga desde la página de publicación de su autor en GitHub y comprueba sus huellas. Sus programas no están firmados.",
       "project": "Colibrì en GitHub",
       "stale": "El paquete Colibrì de este equipo es de otra versión. Instálalo de nuevo para usar Colibrì.",
@@ -142,6 +143,7 @@
       "active": "Activado: los modelos más grandes que la memoria pueden ejecutarse con Colibrì.",
       "off": "Desactivado: no se usa Colibrì.",
       "sessionFailure": "Colibrì no pudo iniciarse durante esta sesión ({model}): {detail}",
+      "sessionFailureNoDetail": "Colibrì no pudo iniciarse durante esta sesión ({model}).",
       "sessionFailureHint": "El motor integrado ejecuta estos modelos hasta que ChatonLM se reinicie, o hasta que Colibrì se desactive y se vuelva a activar.",
       "installed": "Versión {version} instalada ({size}).",
       "remove": "Quitar",
@@ -152,7 +154,7 @@
         "extraction": "El paquete Colibrì no se pudo descomprimir de forma segura: no se instaló nada.",
         "verification": "El paquete Colibrì no coincide con su propia lista de archivos: no se instaló nada.",
         "missingLibrary": "Colibrì necesita la biblioteca del sistema {library}, que falta en este equipo. Instálala (paquete libgomp1 o libgomp, según la distribución) y vuelve a intentarlo.",
-        "cancelled": "Descarga detenida. Al iniciarla de nuevo, continúa donde se detuvo.",
+        "cancelled": "Instalación detenida. Al iniciarla de nuevo, continúa donde se detuvo.",
         "io": "El paquete Colibrì no se pudo escribir en el disco."
       },
       "detail": "Detalles: {detail}",

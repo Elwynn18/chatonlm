@@ -27,8 +27,9 @@ const MAX_DEPTH: u32 = 3;
 
 /// Version du contenu de [`GgufFacts`] : un en-tête gardé en cache sous une
 /// version antérieure est relu (les clés des couches récurrentes et des
-/// fenêtres glissantes n'y étaient pas ; depuis la 3, le nombre d'experts).
-pub const FORMAT: u32 = 3;
+/// fenêtres glissantes n'y étaient pas ; depuis la 3, le nombre d'experts ;
+/// depuis la 4, le nombre d'experts qui servent à chaque jeton).
+pub const FORMAT: u32 = 4;
 
 /// Couches lues au plus (tableaux par couche).
 const MAX_LAYERS: u64 = 1024;
@@ -74,6 +75,9 @@ pub struct GgufFacts {
     /// Experts d'un mélange d'experts (`<arch>.expert_count`) ; absent ou 0 :
     /// modèle dense.
     pub expert_count: Option<u64>,
+    /// Experts qui servent à chaque jeton (`<arch>.expert_used_count`) ;
+    /// absent : inconnu.
+    pub expert_used_count: Option<u64>,
 }
 
 /// Intervalle des couches d'attention quand le fichier ne le donne pas : la
@@ -117,10 +121,22 @@ fn ubatch(context: u64) -> u64 {
 }
 
 impl GgufFacts {
-    /// Mélange d'experts : seule une partie des poids sert à chaque jeton
-    /// (niveau « lu sur le disque » de [`super::fit::level`]).
+    /// Mélange d'experts « creux » : seule une partie des poids sert à
+    /// chaque jeton (niveau « lu sur le disque » de [`super::fit::level`],
+    /// règle « va à Colibrì »). Quand le fichier dit combien d'experts
+    /// servent (`expert_used_count`) et que ce sont tous, il ne l'est pas.
     pub fn mixture_of_experts(&self) -> bool {
-        self.expert_count.is_some_and(|count| count > 0)
+        self.expert_count.is_some_and(|count| count > 0) && !self.every_expert_used()
+    }
+
+    /// Le fichier dit que TOUS ses experts servent à chaque jeton
+    /// (`expert_used_count` ≥ `expert_count` > 0) : tout le modèle est lu à
+    /// chaque jeton, comme un modèle dense, quoi qu'en dise son nom.
+    pub fn every_expert_used(&self) -> bool {
+        match (self.expert_count, self.expert_used_count) {
+            (Some(count), Some(used)) => count > 0 && used >= count,
+            _ => false,
+        }
     }
 
     /// Cache de contexte (f16, octets) à `context` jetons, couche par couche
@@ -434,9 +450,10 @@ enum Wanted {
     SsmConv,
     SsmGroups,
     Experts,
+    ExpertsUsed,
 }
 
-const SUFFIXES: [(&str, Wanted); 18] = [
+const SUFFIXES: [(&str, Wanted); 19] = [
     ("block_count", Wanted::BlockCount),
     ("embedding_length", Wanted::Embedding),
     ("attention.head_count", Wanted::HeadCount),
@@ -455,6 +472,7 @@ const SUFFIXES: [(&str, Wanted); 18] = [
     ("ssm.conv_kernel", Wanted::SsmConv),
     ("ssm.group_count", Wanted::SsmGroups),
     ("expert_count", Wanted::Experts),
+    ("expert_used_count", Wanted::ExpertsUsed),
 ];
 
 /// Analyse le début d'un fichier GGUF. `None` : ce n'est pas un GGUF v2/v3,
@@ -547,6 +565,7 @@ pub fn parse(bytes: &[u8]) -> Option<GgufFacts> {
             Wanted::SsmConv => facts.ssm_conv_kernel = max,
             Wanted::SsmGroups => facts.ssm_group_count = max,
             Wanted::Experts => facts.expert_count = max,
+            Wanted::ExpertsUsed => facts.expert_used_count = max,
         }
     }
     Some(facts)
@@ -691,6 +710,49 @@ pub(crate) mod tests {
         // Un en-tête gardé avant la version 3 se relit sans le champ.
         let old: GgufFacts = serde_json::from_str(r#"{"architecture":"qwen3moe"}"#).unwrap();
         assert!(!old.mixture_of_experts());
+    }
+
+    /// `<arch>.expert_used_count` : un mélange d'experts n'est « creux »
+    /// que si une partie seulement de ses experts sert à chaque jeton ; sans
+    /// cette clé, le nombre d'experts suffit (comme avant).
+    #[test]
+    fn a_mixture_whose_experts_are_all_used_is_not_sparse() {
+        let header = |experts: u32, used: Option<u32>| {
+            let mut writer = Writer::new(3 + u64::from(used.is_some()));
+            writer
+                .string("general.architecture", "qwen3moe")
+                .u32("qwen3moe.expert_count", experts)
+                // Clé d'une autre architecture : ignorée.
+                .u32("other.expert_used_count", 1);
+            if let Some(used) = used {
+                writer.u32("qwen3moe.expert_used_count", used);
+            }
+            parse(&writer.0).unwrap()
+        };
+        let sparse = header(128, Some(8));
+        assert_eq!(
+            (sparse.expert_count, sparse.expert_used_count),
+            (Some(128), Some(8))
+        );
+        assert!(sparse.mixture_of_experts() && !sparse.every_expert_used());
+        // Tous les experts servent (ou plus, fichier incohérent) : pas creux.
+        for used in [4, 9] {
+            let all = header(4, Some(used));
+            assert!(all.every_expert_used(), "{used}");
+            assert!(!all.mixture_of_experts(), "{used}");
+        }
+        // Sans la clé : comportement d'avant.
+        let unknown = header(128, None);
+        assert_eq!(unknown.expert_used_count, None);
+        assert!(unknown.mixture_of_experts() && !unknown.every_expert_used());
+        // Sans experts, la clé seule ne dit rien.
+        assert!(!header(0, Some(0)).every_expert_used());
+        // Un en-tête gardé sous la version 3 se relit sans le champ (et le
+        // cache des fiches le relit : `FORMAT`).
+        let old: GgufFacts =
+            serde_json::from_str(r#"{"architecture":"qwen3moe","expertCount":8}"#).unwrap();
+        assert!(old.mixture_of_experts());
+        assert_eq!(FORMAT, 4);
     }
 
     #[test]

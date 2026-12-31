@@ -3,15 +3,20 @@
 // Colibrì est un moteur TIERS (Vincenzo Fornaro, Apache-2.0) pour les
 // modèles plus gros que la mémoire, téléchargé depuis la page de publication
 // de son auteur, aux binaires non signés : la section le dit, donne sa
-// taille (celle des épingles du système, lue dans l'état) et un lien vers le
+// taille (celle des épingles du système, lue dans l'état), ce qu'un modèle
+// servi par Colibrì ne fait pas (conversation seulement) et un lien vers le
 // projet, puis demande l'accord (case à cocher) avant d'installer.
 // Ensuite : progression et annulation, vérification, interrupteur
-// « Use Colibrì », version et taille, « Remove ». Les échecs arrivent par
+// « Use Colibrì », version et taille, « Remove ». Tant qu'une de ces
+// actions attend la réponse du moteur, l'interrupteur et les boutons qui en
+// lancent une sont désactivés (un second clic ne lance pas une seconde
+// installation ni un second retrait). Les échecs arrivent par
 // code (`ColibriError`), traduits ici ; le détail technique du moteur est
 // montré à part, tel quel. État suivi par l'événement `engine-colibri`.
 // Sous le pack installé : les modèles que Colibrì n'a pas pu lancer pendant
 // cette session (servis depuis par le moteur intégré), chacun avec le détail
-// technique du moteur, montré tel quel et jamais comparé ; relus à chaque
+// technique du moteur, montré tel quel et jamais comparé (sans détail : une
+// phrase sans raison, jamais le code interne du moteur) ; relus à chaque
 // changement des modèles du moteur (événement `engine-models`, émis au
 // repli) et de l'état du pack (réactivé ou retiré : la liste est vidée).
 // Rien n'est montré sur un système sans pack.
@@ -140,7 +145,8 @@ export function ColibriSection() {
 
 /**
  * Modèles que Colibrì n'a pas pu lancer pendant cette session, avec le
- * détail technique du moteur (son code si le détail manque) ; rien sans
+ * détail technique du moteur (sans détail : la phrase sans raison, le code
+ * du moteur n'est pas un texte à lire) ; rien sans
  * échec, ni tant que la liste n'est pas lue (une lecture en échec ne montre
  * rien : l'état du pack dit déjà ses propres pannes).
  */
@@ -162,10 +168,14 @@ function SessionFailures() {
             data-model={failure.model}
             className="text-xs break-words text-neutral-600 dark:text-neutral-300"
           >
-            {t("settings.engine.colibri.sessionFailure", {
-              model: shortModelName(failure.model),
-              detail: failure.detail === "" ? failure.code : failure.detail,
-            })}
+            {failure.detail === ""
+              ? t("settings.engine.colibri.sessionFailureNoDetail", {
+                  model: shortModelName(failure.model),
+                })
+              : t("settings.engine.colibri.sessionFailure", {
+                  model: shortModelName(failure.model),
+                  detail: failure.detail,
+                })}
           </li>
         ))}
       </ul>
@@ -190,13 +200,28 @@ function ColibriBody({ status }: { status: ColibriStatus }) {
   }, []);
   const stateId = useId();
 
-  const run = async (action: () => Promise<void>) => {
+  // Action du pack en attente de la réponse du moteur (installer, activer
+  // ou couper, retirer) : une seule à la fois. La référence arrête un second
+  // clic arrivé avant le rendu qui désactive les boutons.
+  const [working, setWorking] = useState(false);
+  const inFlight = useRef(false);
+
+  const report = async (action: () => Promise<void>) => {
     setActionError(null);
     try {
       await action();
     } catch (cause) {
       if (mounted.current) setActionError(errorMessage(cause));
     }
+  };
+  /** Action qui change le pack : refusée tant qu'une autre est en cours. */
+  const run = async (action: () => Promise<void>) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setWorking(true);
+    await report(action);
+    inFlight.current = false;
+    if (mounted.current) setWorking(false);
   };
 
   const busy =
@@ -215,7 +240,7 @@ function ColibriBody({ status }: { status: ColibriStatus }) {
       <button
         type="button"
         className={LINK}
-        onClick={() => void run(() => openExternal(status.homepage))}
+        onClick={() => void report(() => openExternal(status.homepage))}
       >
         {t("settings.engine.colibri.project")}
       </button>
@@ -227,7 +252,7 @@ function ColibriBody({ status }: { status: ColibriStatus }) {
     body = (
       <ColibriProgress
         status={status}
-        onCancel={() => void run(colibriCancel)}
+        onCancel={() => void report(colibriCancel)}
       />
     );
   } else if (status.phase === "installed") {
@@ -244,6 +269,7 @@ function ColibriBody({ status }: { status: ColibriStatus }) {
             checked={status.enabled}
             label={t("settings.engine.colibri.use")}
             describedBy={stateId}
+            disabled={working}
             onChange={(enabled) => void run(() => colibriSetEnabled(enabled))}
           />
         </div>
@@ -261,6 +287,7 @@ function ColibriBody({ status }: { status: ColibriStatus }) {
           <button
             type="button"
             className={BUTTON}
+            disabled={working}
             onClick={() => void run(colibriRemove)}
           >
             {t("settings.engine.colibri.remove")}
@@ -286,7 +313,7 @@ function ColibriBody({ status }: { status: ColibriStatus }) {
           <button
             type="button"
             className={BUTTON}
-            disabled={!accepted}
+            disabled={!accepted || working}
             onClick={() =>
               void run(async () => {
                 await colibriInstall(true);
@@ -322,12 +349,16 @@ function ColibriBody({ status }: { status: ColibriStatus }) {
                 size: formatBytes(t, status.downloadBytes),
               })}
         </p>
+        <p className={MUTED} data-testid="engine-colibri-limits">
+          {t("settings.engine.colibri.conversationOnly")}
+        </p>
         {thirdParty}
         <div className="mt-2">
           <button
             type="button"
             data-testid="engine-colibri-download"
             className={BUTTON}
+            disabled={working}
             onClick={() => setAsking(true)}
           >
             {t("settings.engine.colibri.download")}

@@ -125,6 +125,22 @@ pub fn dir_name(id: &str) -> String {
     format!("{}-{:08x}", journal::sanitized(id), hash as u32)
 }
 
+/// Efface le dossier importé du modèle `id` sous `models`
+/// (`<données>/engine/colibri/models`), à la suppression du modèle ; absent :
+/// rien. Seul CE dossier part : un lien n'est jamais suivi (`remove_dir_all`
+/// retire le lien lui-même, et n'entre pas dans ceux qu'il rencontre), donc
+/// ni le GGUF ni rien hors du dossier.
+pub fn forget(models: &Path, id: &str) {
+    let dir = models.join(dir_name(id));
+    if std::fs::symlink_metadata(&dir).is_err() {
+        return;
+    }
+    if let Err(error) = crate::tools::install::remove_dir_patiently(&dir) {
+        // i18n-ignore : journal.
+        crate::app_log!("chatonlm: the Colibrì import of {id} was not removed: {error}");
+    }
+}
+
 /// Deux chemins désignent le même fichier, tels qu'écrits : exact sous
 /// Linux ; sous Windows (`os.path.abspath` de Python y normalise), sans la
 /// casse ni le sens des barres.

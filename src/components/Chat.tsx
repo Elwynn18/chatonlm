@@ -415,7 +415,7 @@ function ChatView({ chatId }: { chatId: string }) {
           isStreaming={isStreaming}
           download={active?.download ?? null}
           loading={active?.loading ?? false}
-          loadingNotice={<SlowDiskNotice />}
+          loadingNotice={<SlowDiskNotice model={active?.model ?? null} />}
           compacting={autoCompacting}
           compactions={compactions}
           error={error?.message ?? null}

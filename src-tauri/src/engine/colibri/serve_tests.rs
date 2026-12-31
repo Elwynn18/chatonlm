@@ -103,6 +103,11 @@ async fn fake(args: Vec<String>) -> i32 {
         }
     };
     eprintln!("resident weights loading");
+    if model.contains("neverready") {
+        // Port lié, connexions acceptées par le système, jamais de réponse :
+        // un chargement qui ne finit pas.
+        std::future::pending::<()>().await;
+    }
     if model.contains("hang") {
         // Sourd à SIGTERM, avec un « moteur » enfant dans son groupe.
         // SAFETY : geste de signal posé avant tout autre fil utile.
@@ -123,6 +128,7 @@ async fn fake(args: Vec<String>) -> i32 {
         key: std::env::var("COLI_API_KEY").unwrap_or_default(),
         scenario: model,
         trace,
+        down: Default::default(),
     };
     server.serve(listener).await;
     0
@@ -173,6 +179,10 @@ struct FakeServer {
     /// Chemin du modèle : le scénario.
     scenario: String,
     trace: PathBuf,
+    /// Le « moteur » est tombé après le prêt (message « crash » ou
+    /// « cutdown ») : comme le vrai serveur, celui-ci reste vivant et
+    /// répond 503 `restarting` à `/health`.
+    down: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 struct Request {
@@ -270,7 +280,8 @@ impl FakeServer {
             .to_string(),
         );
         if request.path == "/health" {
-            if self.scenario.contains("enginedown") {
+            let down = self.down.load(std::sync::atomic::Ordering::SeqCst);
+            if down || self.scenario.contains("enginedown") {
                 return reply(
                     &mut stream,
                     "503 Service Unavailable",
@@ -332,6 +343,26 @@ impl FakeServer {
                 ),
             )
             .await;
+        }
+        if asked.contains("crash") {
+            // Le moteur meurt : 503 à la requête, puis à `/health`.
+            self.down.store(true, std::sync::atomic::Ordering::SeqCst);
+            return reply(
+                &mut stream,
+                "503 Service Unavailable",
+                "Retry-After: 5\r\n",
+                &api_error(
+                    "The engine is restarting.",
+                    "server_error",
+                    None,
+                    "engine_restarting",
+                ),
+            )
+            .await;
+        }
+        if asked.contains("cutdown") {
+            // Le moteur meurt en pleine réponse : le flux est coupé (« cut »).
+            self.down.store(true, std::sync::atomic::Ordering::SeqCst);
         }
         if asked.contains("busy") {
             return reply(
@@ -551,6 +582,7 @@ async fn a_model_is_imported_served_and_stopped_by_colibri() {
             ARGS_ENV,
             TRACE_ENV,
             "HOME",
+            "KVSAVE",
             "LANG",
             "PATH",
             "PYTHONDONTWRITEBYTECODE",
@@ -909,15 +941,252 @@ async fn a_restarting_engine_is_a_failure() {
 }
 
 /// Un serveur qui montre ses détails SANS clé n'est pas le nôtre (n'importe
-/// quel programme répondrait ainsi) : refusé.
+/// quel programme répondrait ainsi) : refusé. La carte n'y est pour rien :
+/// d'autres ports sont essayés SUR LA CARTE (jamais le processeur), puis
+/// llama-server sert le modèle ; la carte n'est pas tenue pour en échec.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_without_our_key_is_not_ours() {
-    let (bench, _trace) = colibri_bench();
+    let (bench, trace) = colibri_bench();
     let id = bench.install("nokey", GIB);
     let lease = bench.engine.ensure(&id, kept()).await.unwrap();
     assert_eq!(lease.served_by, ServedBy::LlamaCpp);
     assert_eq!(bench.engine.colibri_failures()[0].code, "notOurs");
+    // Le premier essai, puis deux autres ports, tous sur la carte.
+    assert_eq!(lines(&trace.join("spawns.log")), ["auto", "auto", "auto"]);
+    assert!(!bench.engine.colibri_card_failed(&id));
+    drop(lease);
     bench.engine.shutdown().await;
+}
+
+/// De la VRAM rendue par le reste de l'app (assez pour compter) fait
+/// réessayer la carte à un modèle que Colibrì avait replié sur le
+/// processeur ; trop peu : il reste sur le processeur.
+#[tokio::test(flavor = "multi_thread")]
+async fn freed_card_memory_lets_colibri_try_the_card_again() {
+    let (bench, trace) = colibri_bench();
+    let id = bench.install("gpufail", GIB);
+    drop(bench.engine.ensure(&id, kept()).await.unwrap());
+    bench.engine.unload(&id).await;
+    assert_eq!(lines(&trace.join("spawns.log")), ["auto", "none"]);
+    assert!(bench.engine.colibri_card_failed(&id));
+    // Moins d'un Gio rendu : pas de nouvel essai sur la carte.
+    bench.engine.gpu_freed(Some(GIB / 2));
+    drop(bench.engine.ensure(&id, kept()).await.unwrap());
+    bench.engine.unload(&id).await;
+    assert_eq!(lines(&trace.join("spawns.log")), ["auto", "none", "none"]);
+    // Assez rendu : la carte est réessayée (elle échoue encore ici).
+    bench.engine.gpu_freed(Some(2 * GIB));
+    let lease = bench.engine.ensure(&id, kept()).await.unwrap();
+    assert_eq!(
+        lines(&trace.join("spawns.log")),
+        ["auto", "none", "none", "auto", "none"]
+    );
+    assert!(lease.cpu_fallback);
+    drop(lease);
+    bench.engine.shutdown().await;
+}
+
+/// Choisir le moteur d'un modèle oublie SON échec de Colibrì et SON échec
+/// de carte, pas ceux des autres modèles.
+#[tokio::test(flavor = "multi_thread")]
+async fn forgetting_the_failures_of_one_model_leaves_the_others() {
+    let (bench, trace) = colibri_bench();
+    let failed = bench.install("allfail", GIB);
+    let other = bench.install("allfail-other", GIB);
+    for id in [&failed, &other] {
+        drop(bench.engine.ensure(id, kept()).await.unwrap());
+        bench.engine.unload(id).await;
+    }
+    assert_eq!(bench.engine.colibri_failures().len(), 2);
+    assert_eq!(lines(&trace.join("spawns.log")).len(), 4);
+    bench.engine.colibri_forget(&failed);
+    let left = bench.engine.colibri_failures();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].model, other);
+    // L'autre reste à llama-server, sans nouvel essai de Colibrì.
+    let lease = bench.engine.ensure(&other, kept()).await.unwrap();
+    assert_eq!(lease.served_by, ServedBy::LlamaCpp);
+    drop(lease);
+    bench.engine.unload(&other).await;
+    assert_eq!(lines(&trace.join("spawns.log")).len(), 4);
+    // Celui qui est oublié repart de zéro : la carte, puis le processeur.
+    drop(bench.engine.ensure(&failed, kept()).await.unwrap());
+    assert_eq!(
+        lines(&trace.join("spawns.log"))[4..],
+        ["auto".to_owned(), "none".to_owned()]
+    );
+    bench.engine.shutdown().await;
+}
+
+/// Délai du prêt dépassé : l'erreur est rendue à la demande en cours, et
+/// l'échec est noté pour la session (les demandes suivantes vont à
+/// llama-server au lieu de refaire toute l'attente).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ready_timeout_is_remembered_for_the_session() {
+    let mut trace = PathBuf::new();
+    let bench = bench_with(|config| {
+        trace = fake_settings(config, true);
+        config.timing.ready_timeout = Duration::from_secs(1);
+    });
+    let id = bench.install("neverready", GIB);
+    let error = bench.engine.ensure(&id, kept()).await.unwrap_err();
+    assert_eq!(error, EngineError::NotReady(1));
+    assert!(bench.engine.running().is_empty());
+    let pid = read_json(&trace.join("serve-auto.json"))["pid"]
+        .as_u64()
+        .unwrap() as u32;
+    assert!(
+        dead(pid).await,
+        "the server that never got ready is stopped"
+    );
+    let failures = bench.engine.colibri_failures();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(
+        (failures[0].model.as_str(), failures[0].code),
+        (id.as_str(), "readyTimeout")
+    );
+    assert!(
+        failures[0].detail.contains("resident weights loading"),
+        "{}",
+        failures[0].detail
+    );
+    // La demande suivante : llama-server, sans nouveau serveur de Colibrì.
+    let lease = bench.engine.ensure(&id, kept()).await.unwrap();
+    assert_eq!(lease.served_by, ServedBy::LlamaCpp);
+    assert_eq!(lines(&trace.join("spawns.log")), ["auto"]);
+    drop(lease);
+    bench.engine.shutdown().await;
+}
+
+/// Moteur de Colibrì mort APRÈS le prêt : son serveur reste vivant et
+/// répond 503. La requête qui échoue fait sonder `/health` ; moteur tombé,
+/// le modèle est arrêté (serveur stoppé, liste refaite), sans échec noté ni
+/// relance : la demande suivante le relance par Colibrì. Un flux coupé
+/// alors que le serveur va bien ne touche à rien.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_that_dies_after_ready_unloads_the_model() {
+    let (bench, trace) = colibri_bench();
+    let id = bench.install("simple", GIB);
+    let lease = bench.engine.ensure(&id, kept()).await.unwrap();
+    let pid = bench.engine.pid_of(&id).unwrap();
+    // Flux coupé, serveur sain : vérifié, rien n'est arrêté.
+    let cut = collect(&lease.endpoint, &ask("cut")).await.unwrap_err();
+    assert!(matches!(cut, InferenceError::Interrupted(_)), "{cut:?}");
+    assert!(!lease.failure_probe(&cut).expect("a probe").await);
+    assert!(alive(pid));
+    assert_eq!(bench.engine.running().len(), 1);
+    // Une erreur qui ne vient pas du moteur : rien à vérifier.
+    assert!(lease.failure_probe(&InferenceError::Busy).is_none());
+    assert!(
+        lease
+            .failure_probe(&InferenceError::ContextExceeded {
+                n_prompt_tokens: None,
+                n_ctx: None
+            })
+            .is_none()
+    );
+    // Le moteur meurt : 503 à la requête, le serveur toujours vivant.
+    let down = collect(&lease.endpoint, &ask("crash")).await.unwrap_err();
+    assert!(
+        matches!(down, InferenceError::Http { status: 503, .. }),
+        "{down:?}"
+    );
+    assert!(alive(pid), "the server outlives its engine");
+    assert_eq!(bench.engine.running().len(), 1, "still shown as ready");
+    assert!(lease.failure_probe(&down).expect("a probe").await);
+    assert!(bench.engine.running().is_empty());
+    assert!(dead(pid).await, "the server is stopped");
+    // Une panne, pas un déchargement demandé ; aucun échec de session.
+    assert!(!lease.unloaded());
+    assert!(bench.engine.colibri_failures().is_empty());
+    // Déjà retiré : une seconde vérification ne fait rien, et rien n'a
+    // été relancé de lui-même.
+    assert!(!lease.failure_probe(&down).expect("a probe").await);
+    assert_eq!(lines(&trace.join("spawns.log")).len(), 1);
+    drop(lease);
+    // La demande suivante relance proprement, par Colibrì.
+    let lease = bench.engine.ensure(&id, kept()).await.unwrap();
+    assert_eq!(lease.served_by, ServedBy::Colibri);
+    assert_ne!(bench.engine.pid_of(&id), Some(pid));
+    let (_, content, _) = collect(&lease.endpoint, &ask("bonjour")).await.unwrap();
+    assert_eq!(content, "Bonjour !");
+    drop(lease);
+    bench.engine.shutdown().await;
+}
+
+/// Le même, par le chemin de la conversation : l'erreur classée par la
+/// session (`Session::error`) lance la vérification d'elle-même, que le
+/// flux soit coupé en route ou refusé d'emblée ; un modèle de llama-server
+/// n'est jamais vérifié ainsi.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_conversation_request_checks_the_server_of_colibri() {
+    use crate::llm::{LlmError, OpenOptions};
+    let id = "test/big-GGUF:Q4_K_M";
+    let bench = crate::llm::testing::FakeBench::with_config(&[(id, "simple")], |config| {
+        fake_settings(config, true);
+    });
+    let never = CancellationToken::new();
+    let conversation = OpenOptions {
+        conversation: true,
+        keep_alive: Some(crate::engine::KeepAlive::Forever),
+        ..OpenOptions::default()
+    };
+    let open = async || {
+        bench
+            .access
+            .open(id, conversation, &never, &|| {})
+            .await
+            .unwrap()
+    };
+    // Flux coupé en pleine réponse, moteur tombé.
+    let session = open().await;
+    let mut stream = crate::llm::chat_stream(&session, &ask("cutdown"), never.clone())
+        .await
+        .unwrap();
+    let error = loop {
+        match stream.next().await.expect("an error ends the stream") {
+            Ok(_) => {}
+            Err(error) => break session.error(error),
+        }
+    };
+    assert!(
+        matches!(error, LlmError::Inference(InferenceError::Interrupted(_))),
+        "{error:?}"
+    );
+    assert!(
+        until(Duration::from_secs(10), || bench
+            .engine()
+            .running()
+            .is_empty())
+        .await,
+        "the model is unloaded once its engine is seen down"
+    );
+    drop(stream);
+    drop(session);
+    // Relancé à la demande suivante ; refus d'emblée (503) cette fois.
+    let session = open().await;
+    assert_eq!(bench.engine().running().len(), 1);
+    let refused = crate::llm::chat_stream(&session, &ask("crash"), never.clone())
+        .await
+        .err()
+        .expect("a refusal");
+    assert!(
+        matches!(
+            refused,
+            LlmError::Inference(InferenceError::Http { status: 503, .. })
+        ),
+        "{refused:?}"
+    );
+    assert!(
+        until(Duration::from_secs(10), || bench
+            .engine()
+            .running()
+            .is_empty())
+        .await
+    );
+    assert!(bench.engine().colibri_failures().is_empty());
+    drop(session);
+    bench.shutdown().await;
 }
 
 /// Import : repris tant que le fichier ne change pas, refait s'il change ;
@@ -1161,6 +1430,7 @@ async fn in_process(scenario: &str, key: &str) -> (Endpoint, PathBuf, tempfile::
         key: key.to_owned(),
         scenario: scenario.to_owned(),
         trace: trace.clone(),
+        down: Default::default(),
     };
     tokio::spawn(server.serve(listener));
     let endpoint = Endpoint::colibri(format!("http://127.0.0.1:{port}"), "our-key").unwrap();
