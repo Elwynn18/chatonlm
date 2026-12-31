@@ -2014,6 +2014,25 @@ async fn a_photo_that_cannot_be_sent_is_replaced_by_a_short_text() {
     }
 }
 
+/// L'horloge de l'appelant tourne dès la demande, avant la réponse : un
+/// passage sans texte ne compte pas comme une écriture, le premier texte
+/// part donc au passage suivant, sans attendre un intervalle entier.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_text_does_not_wait_for_an_empty_tick() {
+    let bench = bench(CHAT).await;
+    let (messenger, channel) = bench.messenger(Platform::Telegram);
+    let mut relay = Relay::new(&messenger, channel);
+    relay.tick().await;
+    assert_eq!(bench.telegram_calls(&["sendMessage"]), 0);
+    relay.push("First words.");
+    relay.tick().await;
+    assert_eq!(bench.telegram_calls(&["sendMessage"]), 1);
+    // L'intervalle court ensuite : une modification immédiate attend.
+    relay.push(" More.");
+    relay.tick().await;
+    assert_eq!(bench.telegram_calls(&["editMessageText"]), 0);
+}
+
 /// « Trop de requêtes » sur la photo : attendue, puis envoyée une fois.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rate_limited_photo_is_sent_after_the_wait() {

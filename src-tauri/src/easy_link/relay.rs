@@ -103,6 +103,12 @@ impl<'a> Relay<'a> {
     /// passé. Un échec n'est pas rendu, le prochain appel réessaie.
     pub async fn tick(&mut self) {
         let now = Instant::now();
+        // Rien à écrire encore : ce passage ne compte pas comme une
+        // écriture, sinon le premier texte attendrait un intervalle entier
+        // (l'horloge de l'appelant tourne dès la demande, avant la réponse).
+        if self.text.trim().is_empty() {
+            return;
+        }
         if self.gone
             || self.hold_until.is_some_and(|until| now < until)
             || self
