@@ -452,7 +452,9 @@ jobs:
           cp "$archive" out/
           # Manifeste (taille, SHA-256), signé ensuite par release.yml.
           scripts/cuda-pack-manifest.sh "out/$(basename "$archive")" .tools/runtimes/llama-cuda/VERSION
-          listing="$(unzip -Z1 "$archive" | LC_ALL=C sort | tr '\n' ' ')"
+          # `tr -d '\r'` : l'unzip installé sous Windows finit ses lignes
+          # par un retour chariot.
+          listing="$(unzip -Z1 "$archive" | tr -d '\r' | LC_ALL=C sort | tr '\n' ' ')"
           expected="LICENSE-CCCL.txt LICENSE-llama.cpp.txt SHA256SUMS VERSION ggml-cuda.dll "
           if [ "$listing" != "$expected" ]; then
             echo "Contenu inattendu : $listing" >&2
