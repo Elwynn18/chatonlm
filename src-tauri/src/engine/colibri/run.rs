@@ -625,8 +625,25 @@ mod tests {
             .collect()
     }
 
+    /// Chemin d'essai écrit à la façon de Linux (`/d/engine/colibri`) : les
+    /// séparateurs que `Path::join` pose sur la machine d'essai (`\` sous
+    /// Windows) sont ramenés à `/`, pour comparer aux mêmes valeurs
+    /// attendues sur les deux systèmes. Sans effet sous Linux.
+    fn slashes(path: &str) -> String {
+        path.replace('\\', "/")
+    }
+
+    /// [`text`], valeurs passées par [`slashes`].
+    fn portable(env: &BTreeMap<OsString, OsString>) -> BTreeMap<String, String> {
+        text(env)
+            .into_iter()
+            .map(|(key, value)| (key, slashes(&value)))
+            .collect()
+    }
+
     /// L'environnement de Linux, variable par variable : exactement celui
-    /// de la preuve (`confine.sh`), tout sous les données de l'app.
+    /// de la preuve (`confine.sh`), tout sous les données de l'app (essayé
+    /// aussi sur une machine Windows : seuls les séparateurs y diffèrent).
     #[test]
     fn the_linux_environment_is_exactly_the_proven_one() {
         let dirs = dirs();
@@ -635,7 +652,7 @@ mod tests {
             path: Some("/usr/bin:/bin".into()),
             system_root: None,
         };
-        let env = text(&environment(
+        let env = portable(&environment(
             &runtime,
             &dirs,
             &system,
@@ -666,7 +683,7 @@ mod tests {
         assert_eq!(env, expected);
         // Sans `PATH` dans l'app : celui du système par défaut ; l'import
         // n'a pas de clé.
-        let bare = text(&environment(
+        let bare = portable(&environment(
             &runtime,
             &dirs,
             &System::default(),
@@ -680,7 +697,9 @@ mod tests {
 
     /// Sous Windows : les mêmes, plus `TEMP`, `TMP`, `LOCALAPPDATA`,
     /// `USERPROFILE` (sous le dossier d'exécution) et `SystemRoot`, avec un
-    /// `PATH` refait (rien d'hérité de l'app).
+    /// `PATH` refait (rien d'hérité de l'app). Les chemins attendus viennent
+    /// de [`Dirs`], comme ceux de l'environnement : rien ne dépend ici des
+    /// séparateurs de la machine d'essai.
     #[test]
     fn the_windows_environment_adds_its_own_variables() {
         let dirs = Dirs {
@@ -751,7 +770,7 @@ mod tests {
         let dirs = dirs();
         let runtime = runtime(&dirs.root);
         for windows in [false, true] {
-            let env = text(&environment(
+            let env = portable(&environment(
                 &runtime,
                 &dirs,
                 &System::default(),
@@ -783,7 +802,7 @@ mod tests {
         let args = |cpu| -> Vec<String> {
             serve_args(&runtime, &import, 18433, 4096, cpu)
                 .iter()
-                .map(|arg| arg.to_string_lossy().into_owned())
+                .map(|arg| slashes(&arg.to_string_lossy()))
                 .collect()
         };
         assert_eq!(
@@ -827,7 +846,7 @@ mod tests {
             &root.join("models/m"),
         )
         .iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
+        .map(|arg| slashes(&arg.to_string_lossy()))
         .collect();
         assert_eq!(
             args,

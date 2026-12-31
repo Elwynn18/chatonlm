@@ -20,6 +20,23 @@ use crate::error::AppError;
 
 const VERSION: &str = "9.9.9";
 
+/// Système de la machine d'essai : celui du pack d'essai qu'un essai
+/// installe quand il lui faut seulement « un pack installable » (.tar.gz à
+/// liens sous Linux, .zip sous Windows).
+#[cfg(windows)]
+const HOST: Platform = Platform::Windows;
+#[cfg(not(windows))]
+const HOST: Platform = Platform::Linux;
+
+/// Systèmes dont le pack d'essai s'installe sur cette machine : le lot de
+/// Windows (.zip sans lien) partout ; celui de Linux (l'interpréteur y est
+/// un lien symbolique, avec un droit d'exécution) sous Unix seulement,
+/// l'extraction refusant tout lien sous Windows (`windows.rs`).
+#[cfg(unix)]
+const INSTALLABLE: [Platform; 2] = [Platform::Linux, Platform::Windows];
+#[cfg(not(unix))]
+const INSTALLABLE: [Platform; 1] = [Platform::Windows];
+
 fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -127,9 +144,14 @@ fn engine_archive(platform: Platform, qwen36: &[u8]) -> Vec<u8> {
         Item::Dir("colibri-engine/shaders/"),
         Item::File("colibri-engine/shaders/chain_moe.spv", SHADER, 0o644),
     ];
+    archive_of(platform, &items)
+}
+
+/// Archive quelconque au format de `platform`.
+fn archive_of(platform: Platform, items: &[Item<'_>]) -> Vec<u8> {
     match platform {
-        Platform::Linux => tar_gz(&items),
-        Platform::Windows => zip(&items),
+        Platform::Linux => tar_gz(items),
+        Platform::Windows => zip(items),
     }
 }
 
@@ -233,9 +255,11 @@ fn assert_nothing_installed(dir: &tempfile::TempDir, pins: &Pins) {
     assert_eq!(around, ["colibri"]);
 }
 
+/// Les deux formats sous Unix ; sous Windows le .zip seulement (le lot de
+/// Linux ne s'y installe jamais : [`INSTALLABLE`]).
 #[test]
 fn both_formats_install_with_the_tree_kept_and_verified() {
-    for platform in [Platform::Linux, Platform::Windows] {
+    for platform in INSTALLABLE {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("colibri");
         let (pins, files) = fixture(platform);
@@ -412,122 +436,134 @@ fn unsafe_archives_are_refused_and_nothing_is_installed() {
 
 /// Un fichier du moteur altéré (l'archive, elle, a bien l'empreinte
 /// épinglée) est vu par `engine-component.json` ; de même un fichier
-/// absent, un manifeste d'une autre version, un interpréteur absent.
+/// absent, un manifeste d'une autre version, un interpréteur absent. Dans
+/// chaque format qui s'installe sur cette machine ([`INSTALLABLE`]).
 #[test]
 fn a_pack_that_does_not_match_its_manifests_is_not_installed() {
-    let good_terminal = || terminal_archive(Platform::Linux, b"python");
-    let verification = |terminal: Vec<u8>, engine: Vec<u8>, expected: &str| {
-        let (dir, pins, result) = install_archives(Platform::Linux, terminal, engine);
-        let failure = result.expect_err(expected);
-        assert_eq!(failure.code, ColibriError::Verification, "{failure:?}");
-        assert!(failure.detail.contains(expected), "{failure:?}");
-        assert_nothing_installed(&dir, &pins);
-    };
-    // Même taille, contenu changé : empreinte.
-    let mut altered = QWEN36.to_vec();
-    altered[5] ^= 1;
-    verification(
-        good_terminal(),
-        engine_archive(Platform::Linux, &altered),
-        "qwen36: wrong SHA-256",
-    );
-    // Tronqué : taille.
-    verification(
-        good_terminal(),
-        engine_archive(Platform::Linux, &QWEN36[..4]),
-        "qwen36: size",
-    );
-    // Fichier listé absent, remplacé par un lien, chemin sortant, shaders
-    // absents, autre version.
-    let manifest = component(VERSION, &ENGINE_FILES);
-    verification(
-        good_terminal(),
-        tar_gz(&[
-            Item::File("e/engine-component.json", &manifest, 0o644),
-            Item::File("e/README.txt", README, 0o644),
-            Item::File("e/shaders/chain_moe.spv", SHADER, 0o644),
-        ]),
-        "qwen36 missing",
-    );
-    verification(
-        good_terminal(),
-        tar_gz(&[
-            Item::File("e/engine-component.json", &manifest, 0o644),
-            Item::File("e/README.txt", README, 0o644),
-            Item::File("e/real", QWEN36, 0o755),
-            Item::Link("e/qwen36", "real"),
-            Item::File("e/shaders/chain_moe.spv", SHADER, 0o644),
-        ]),
-        "qwen36 is not a regular file",
-    );
-    let escaping = component(VERSION, &[("../terminal/app/coli", COLI_SCRIPT)]);
-    verification(
-        good_terminal(),
-        tar_gz(&[Item::File("e/engine-component.json", &escaping, 0o644)]),
-        "unsafe path",
-    );
-    let no_shaders = component(VERSION, &[("qwen36", QWEN36)]);
-    verification(
-        good_terminal(),
-        tar_gz(&[
-            Item::File("e/engine-component.json", &no_shaders, 0o644),
-            Item::File("e/qwen36", QWEN36, 0o755),
-        ]),
-        "shaders missing",
-    );
-    let other = component("1.0.0", &[("qwen36", QWEN36)]);
-    verification(
-        good_terminal(),
-        tar_gz(&[Item::File("e/engine-component.json", &other, 0o644)]),
-        "version 1.0.0",
-    );
-    // Lot « terminal » : interpréteur absent, non exécutable, `coli` absent,
-    // `python_path` sortant, autre version.
-    let engine = || engine_archive(Platform::Linux, QWEN36);
-    let terminal = |python: &str, items: &[Item<'_>]| {
-        let manifest = bundle(VERSION, python);
-        let mut all = vec![Item::File("t/BUNDLE.json", &manifest, 0o644)];
-        all.extend_from_slice(items);
-        tar_gz(&all)
-    };
-    verification(
-        terminal(
-            "python/bin/python3",
-            &[Item::File("t/app/coli", b"c", 0o755)],
-        ),
-        engine(),
-        "interpreter missing",
-    );
-    verification(
-        terminal(
-            "py",
-            &[
-                Item::File("t/py", b"p", 0o644),
+    for platform in INSTALLABLE {
+        let good_terminal = || terminal_archive(platform, b"python");
+        let pack = |items: &[Item<'_>]| archive_of(platform, items);
+        let verification = |terminal: Vec<u8>, engine: Vec<u8>, expected: &str| {
+            let (dir, pins, result) = install_archives(platform, terminal, engine);
+            let failure = result.expect_err(expected);
+            assert_eq!(failure.code, ColibriError::Verification, "{failure:?}");
+            assert!(failure.detail.contains(expected), "{failure:?}");
+            assert_nothing_installed(&dir, &pins);
+        };
+        // Même taille, contenu changé : empreinte.
+        let mut altered = QWEN36.to_vec();
+        altered[5] ^= 1;
+        verification(
+            good_terminal(),
+            engine_archive(platform, &altered),
+            "qwen36: wrong SHA-256",
+        );
+        // Tronqué : taille.
+        verification(
+            good_terminal(),
+            engine_archive(platform, &QWEN36[..4]),
+            "qwen36: size",
+        );
+        // Fichier listé absent, chemin sortant, shaders absents, autre
+        // version.
+        let manifest = component(VERSION, &ENGINE_FILES);
+        verification(
+            good_terminal(),
+            pack(&[
+                Item::File("e/engine-component.json", &manifest, 0o644),
+                Item::File("e/README.txt", README, 0o644),
+                Item::File("e/shaders/chain_moe.spv", SHADER, 0o644),
+            ]),
+            "qwen36 missing",
+        );
+        // Fichier listé remplacé par un lien : un .tar.gz seulement (un
+        // .zip à lien est refusé dès l'extraction), donc sous Unix.
+        if platform == Platform::Linux {
+            verification(
+                good_terminal(),
+                tar_gz(&[
+                    Item::File("e/engine-component.json", &manifest, 0o644),
+                    Item::File("e/README.txt", README, 0o644),
+                    Item::File("e/real", QWEN36, 0o755),
+                    Item::Link("e/qwen36", "real"),
+                    Item::File("e/shaders/chain_moe.spv", SHADER, 0o644),
+                ]),
+                "qwen36 is not a regular file",
+            );
+        }
+        let escaping = component(VERSION, &[("../terminal/app/coli", COLI_SCRIPT)]);
+        verification(
+            good_terminal(),
+            pack(&[Item::File("e/engine-component.json", &escaping, 0o644)]),
+            "unsafe path",
+        );
+        let no_shaders = component(VERSION, &[("qwen36", QWEN36)]);
+        verification(
+            good_terminal(),
+            pack(&[
+                Item::File("e/engine-component.json", &no_shaders, 0o644),
+                Item::File("e/qwen36", QWEN36, 0o755),
+            ]),
+            "shaders missing",
+        );
+        let other = component("1.0.0", &[("qwen36", QWEN36)]);
+        verification(
+            good_terminal(),
+            pack(&[Item::File("e/engine-component.json", &other, 0o644)]),
+            "version 1.0.0",
+        );
+        // Lot « terminal » : interpréteur absent, non exécutable, `coli`
+        // absent, `python_path` sortant, autre version.
+        let engine = || engine_archive(platform, QWEN36);
+        let terminal = |python: &str, items: &[Item<'_>]| {
+            let manifest = bundle(VERSION, python);
+            let mut all = vec![Item::File("t/BUNDLE.json", &manifest, 0o644)];
+            all.extend_from_slice(items);
+            pack(&all)
+        };
+        verification(
+            terminal(
+                "python/bin/python3",
+                &[Item::File("t/app/coli", b"c", 0o755)],
+            ),
+            engine(),
+            "interpreter missing",
+        );
+        // Le droit d'exécution n'est exigé que du lot de Linux (Windows
+        // n'en a pas).
+        if platform == Platform::Linux {
+            verification(
+                terminal(
+                    "py",
+                    &[
+                        Item::File("t/py", b"p", 0o644),
+                        Item::File("t/app/coli", b"c", 0o755),
+                    ],
+                ),
+                engine(),
+                "interpreter not executable",
+            );
+        }
+        verification(
+            terminal("py", &[Item::File("t/py", b"p", 0o755)]),
+            engine(),
+            "app/coli missing",
+        );
+        verification(
+            terminal("../engine/qwen36", &[Item::File("t/app/coli", b"c", 0o755)]),
+            engine(),
+            "interpreter missing",
+        );
+        verification(
+            pack(&[
+                Item::File("t/BUNDLE.json", &bundle("1.0.0", "py"), 0o644),
+                Item::File("t/py", b"p", 0o755),
                 Item::File("t/app/coli", b"c", 0o755),
-            ],
-        ),
-        engine(),
-        "interpreter not executable",
-    );
-    verification(
-        terminal("py", &[Item::File("t/py", b"p", 0o755)]),
-        engine(),
-        "app/coli missing",
-    );
-    verification(
-        terminal("../engine/qwen36", &[Item::File("t/app/coli", b"c", 0o755)]),
-        engine(),
-        "interpreter missing",
-    );
-    verification(
-        tar_gz(&[
-            Item::File("t/BUNDLE.json", &bundle("1.0.0", "py"), 0o644),
-            Item::File("t/py", b"p", 0o755),
-            Item::File("t/app/coli", b"c", 0o755),
-        ]),
-        engine(),
-        "version 1.0.0",
-    );
+            ]),
+            engine(),
+            "version 1.0.0",
+        );
+    }
 }
 
 /// Un échec laisse intact le pack déjà installé.
@@ -535,19 +571,19 @@ fn a_pack_that_does_not_match_its_manifests_is_not_installed() {
 fn a_failed_installation_keeps_the_installed_pack() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("colibri");
-    let (pins, files) = fixture(Platform::Linux);
+    let (pins, files) = fixture(HOST);
     put_downloads(&root, &files);
-    install(&root, Platform::Linux, &pins).unwrap();
+    install(&root, HOST, &pins).unwrap();
     // Nouvelles archives, moteur altéré : refusé, l'ancien pack sert encore.
     let mut altered = QWEN36.to_vec();
     altered[0] ^= 1;
-    let bad = engine_archive(Platform::Linux, &altered);
-    let bad_pins = pins_for(Platform::Linux, &files[0].1, &bad);
+    let bad = engine_archive(HOST, &altered);
+    let bad_pins = pins_for(HOST, &files[0].1, &bad);
     put_downloads(
         &root,
         &[files[0].clone(), (bad_pins.engine.file.clone(), bad)],
     );
-    let failure = install(&root, Platform::Linux, &bad_pins).unwrap_err();
+    let failure = install(&root, HOST, &bad_pins).unwrap_err();
     assert_eq!(failure.code, ColibriError::Verification);
     let installed = pack::installed(&root, &pins).expect("ancien pack gardé");
     assert_eq!(
@@ -558,7 +594,9 @@ fn a_failed_installation_keeps_the_installed_pack() {
 }
 
 /// Sous Linux, la bibliothèque du système est exigée avant l'extraction
-/// (archives gardées pour le nouvel essai) ; Windows ne la cherche pas.
+/// (archives gardées pour le nouvel essai) ; Windows ne la cherche pas. Le
+/// refus du lot de Linux, qui précède toute extraction, est essayé sur les
+/// deux systèmes ; son installation réussie, sous Unix seulement.
 #[test]
 fn a_missing_system_library_blocks_the_installation_on_linux_only() {
     let dir = tempfile::tempdir().unwrap();
@@ -585,8 +623,11 @@ fn a_missing_system_library_blocks_the_installation_on_linux_only() {
         assert!(root.join(DOWNLOADS).join(&archive.file).exists());
     }
     // Bibliothèque installée entre-temps : le même dossier s'installe.
-    install(&root, Platform::Linux, &pins).unwrap();
-    assert!(pack::installed(&root, &pins).is_some());
+    #[cfg(unix)]
+    {
+        install(&root, Platform::Linux, &pins).unwrap();
+        assert!(pack::installed(&root, &pins).is_some());
+    }
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("colibri");
@@ -600,6 +641,7 @@ fn a_missing_system_library_blocks_the_installation_on_linux_only() {
         &AtomicBool::new(false),
     )
     .unwrap();
+    assert!(pack::installed(&root, &pins).is_some());
 }
 
 #[test]
@@ -623,7 +665,10 @@ fn a_cancelled_installation_leaves_nothing() {
 }
 
 /// Recherche de `libgomp.so.1` sans rien exécuter : fonction pure sur une
-/// liste de dossiers, fichiers `ld.so.conf`, sortie de `ldconfig -p`.
+/// liste de dossiers, fichiers `ld.so.conf`, sortie de `ldconfig -p`. Ce
+/// qui demande un lien symbolique ou un chemin absolu à la façon d'Unix
+/// (`/…`, seule forme lue dans `ld.so.conf`) ne tourne que sous Unix ; le
+/// reste, pur, sur les deux systèmes.
 #[test]
 fn the_system_library_is_looked_up_in_the_linker_folders() {
     let dir = tempfile::tempdir().unwrap();
@@ -676,7 +721,6 @@ fn the_system_library_is_looked_up_in_the_linker_folders() {
     assert_eq!(dirs[0], PathBuf::from("/usr/lib"));
     assert!(dirs.contains(&PathBuf::from("/usr/lib/x86_64-linux-gnu")));
     assert!(dirs.contains(&PathBuf::from("/opt/main/lib")));
-    assert!(dirs.contains(&custom));
     assert!(!dirs.contains(&PathBuf::from("/opt/ignored")));
     assert_eq!(
         dirs.iter()
@@ -684,17 +728,23 @@ fn the_system_library_is_looked_up_in_the_linker_folders() {
             .count(),
         1
     );
-    // Dossiers de l'essai seulement (la machine a peut-être la sienne).
-    let ours: Vec<PathBuf> = dirs
-        .into_iter()
-        .filter(|folder| folder.starts_with(dir.path()))
-        .collect();
-    assert_eq!(pack::find_library(pack::LIBGOMP, &ours), None);
-    std::fs::write(custom.join(pack::LIBGOMP), b"so").unwrap();
-    assert_eq!(
-        pack::find_library(pack::LIBGOMP, &ours),
-        Some(custom.join(pack::LIBGOMP))
-    );
+    // Le dossier de l'essai, listé dans `ld.so.conf.d` : sous Unix (sous
+    // Windows son chemin, `C:\…`, n'est pas une ligne de dossier).
+    #[cfg(unix)]
+    {
+        assert!(dirs.contains(&custom));
+        // Dossiers de l'essai seulement (la machine a peut-être la sienne).
+        let ours: Vec<PathBuf> = dirs
+            .into_iter()
+            .filter(|folder| folder.starts_with(dir.path()))
+            .collect();
+        assert_eq!(pack::find_library(pack::LIBGOMP, &ours), None);
+        std::fs::write(custom.join(pack::LIBGOMP), b"so").unwrap();
+        assert_eq!(
+            pack::find_library(pack::LIBGOMP, &ours),
+            Some(custom.join(pack::LIBGOMP))
+        );
+    }
 
     // ldconfig -p.
     let output = "1234 libs found in cache `/etc/ld.so.cache'\n\tlibgomp.so.1 (libc6,x86-64) => /usr/lib/libgomp.so.1\n\tlibz.so.1 (libc6,x86-64) => /usr/lib/libz.so.1\n";
@@ -915,7 +965,7 @@ fn no_first(_: &Pins) -> HashMap<String, First> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_manager_downloads_verifies_installs_toggles_and_removes_the_pack() {
-    for platform in [Platform::Linux, Platform::Windows] {
+    for platform in INSTALLABLE {
         let bench = bench(platform, no_first, |sources| sources).await;
         let (colibri, pins) = (&bench.colibri, &bench.pins);
         let first = colibri.status();
@@ -1024,7 +1074,7 @@ async fn the_manager_downloads_verifies_installs_toggles_and_removes_the_pack() 
 async fn a_download_cut_by_the_network_resumes_where_it_stopped() {
     const RECEIVED: usize = 100_000;
     let bench = bench(
-        Platform::Linux,
+        HOST,
         |pins| HashMap::from([(format!("/dl/{}", pins.terminal.file), First::Cut(RECEIVED))]),
         |sources| sources,
     )
@@ -1060,7 +1110,7 @@ async fn a_download_cut_by_the_network_resumes_where_it_stopped() {
 async fn a_cancelled_download_stops_and_can_be_resumed() {
     const RECEIVED: usize = 150_000;
     let bench = bench(
-        Platform::Linux,
+        HOST,
         |pins| {
             HashMap::from([(
                 format!("/dl/{}", pins.terminal.file),
@@ -1102,10 +1152,10 @@ async fn a_cancelled_download_stops_and_can_be_resumed() {
 /// Place insuffisante : dite avant tout téléchargement.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn not_enough_space_is_said_before_downloading() {
-    let needed = needed_bytes(&fixture(Platform::Linux).0);
+    let needed = needed_bytes(&fixture(HOST).0);
     // Marge de 100 Mio du contrôle commun : juste en dessous, refus.
     let margin = 100 * 1024 * 1024;
-    let bench = bench(Platform::Linux, no_first, |sources| Sources {
+    let bench = bench(HOST, no_first, |sources| Sources {
         free_space: Some(needed + margin - 1),
         ..sources
     })
@@ -1119,7 +1169,7 @@ async fn not_enough_space_is_said_before_downloading() {
     assert!(bench.requests.lock().is_empty());
 
     // Juste assez : installé.
-    let enough = self::bench(Platform::Linux, no_first, |sources| Sources {
+    let enough = self::bench(HOST, no_first, |sources| Sources {
         free_space: Some(needed + margin),
         ..sources
     })
@@ -1227,10 +1277,10 @@ async fn installation_failures_reach_the_page_as_codes() {
 async fn a_removal_waits_for_the_installation_and_hides_the_pack() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("colibri");
-    let (pins, files) = fixture(Platform::Linux);
+    let (pins, files) = fixture(HOST);
     put_downloads(&root, &files);
-    install(&root, Platform::Linux, &pins).unwrap();
-    let pack = Pack::fixed(root.clone(), Platform::Linux, pins.clone());
+    install(&root, HOST, &pins).unwrap();
+    let pack = Pack::fixed(root.clone(), HOST, pins.clone());
     let colibri = Colibri::with_sources(pack.clone(), |_| {}, Sources::default());
     assert!(pack.runtime().is_some());
     assert_eq!(colibri.status().phase, ColibriPhase::Installed);
@@ -1250,7 +1300,7 @@ async fn a_removal_waits_for_the_installation_and_hides_the_pack() {
     assert_eq!(colibri.status().phase, ColibriPhase::Absent);
     // Réinstallé : de nouveau donné.
     put_downloads(&root, &files);
-    install(&root, Platform::Linux, &pins).unwrap();
+    install(&root, HOST, &pins).unwrap();
     assert!(pack.runtime().is_some());
 }
 
