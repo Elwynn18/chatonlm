@@ -19,6 +19,8 @@ pub mod vad;
 
 use std::time::Duration;
 
+use crate::dictation::microphones::MicrophoneDevice;
+
 pub use system::system_ear;
 
 /// Fréquence de travail de l'écoute (celle des moteurs de transcription).
@@ -97,8 +99,13 @@ pub trait Listening: Send + Sync {
 /// Fabrique d'écoutes : le vrai micro (`system_ear`), ou un faux dans les
 /// essais.
 pub trait Ear: Send + Sync {
-    /// Ouvre le micro, charge la détection et l'annulation d'écho (bloquant :
+    /// Ouvre le micro `device`, charge la détection et l'annulation d'écho (bloquant :
     /// appelé dans `spawn_blocking`) ; gate initiale `Listen`. Erreur
     /// traduite (`t!`).
-    fn open(&self, config: ListenConfig, events: Events) -> Result<Box<dyn Listening>, String>;
+    fn open(
+        &self,
+        device: &MicrophoneDevice,
+        config: ListenConfig,
+        events: Events,
+    ) -> Result<Box<dyn Listening>, String>;
 }

@@ -1,7 +1,7 @@
-//! Micro de la dictée : entrée par défaut de l'hôte par défaut de cpal (ALSA,
-//! donc PipeWire par pipewire-alsa ; WASAPI sous Windows), dans sa
-//! configuration par défaut, ramenée en mono f32 ; rééchantillonnée à 16 kHz à
-//! l'arrêt.
+//! Micro de la dictée : entrée par défaut du système (ALSA, donc PipeWire par
+//! pipewire-alsa ; WASAPI sous Windows), ou micro choisi dans les réglages
+//! (`microphones.rs`), dans sa configuration par défaut, ramenée en mono f32 ;
+//! rééchantillonnée à 16 kHz à l'arrêt.
 //!
 //! Le flux de cpal n'est pas `Send` : il vit sur un fil dédié, qui le garde
 //! jusqu'à l'arrêt de l'enregistrement.
@@ -19,6 +19,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use parking_lot::Mutex;
 
+use super::microphones::{self, MicrophoneDevice};
 use crate::i18n::t;
 
 #[cfg(target_os = "linux")]
@@ -57,6 +58,11 @@ pub fn no_microphone() -> String {
 
 pub fn no_speech() -> String {
     t!("dictation.noSpeech")
+}
+
+/// Rien entendu par ce micro.
+pub fn no_speech_from(name: &str) -> String {
+    t!("dictation.noSpeechFrom", name = name)
 }
 
 /// Micro refusé par les réglages de confidentialité de Windows.
@@ -122,9 +128,14 @@ impl Captured {
 
 /// Source du son (le vrai micro, ou un faux dans les essais).
 pub trait Microphone: Send + Sync {
-    /// Ouvre l'entrée et commence à enregistrer. Bloquant (appelé dans
-    /// `spawn_blocking`). Erreurs en anglais, montrées telles quelles.
-    fn open(&self) -> Result<Box<dyn Recording>, String>;
+    /// Ouvre le micro `device` et commence à enregistrer. Bloquant (appelé
+    /// dans `spawn_blocking`). Erreurs montrées telles quelles.
+    fn open(&self, device: &MicrophoneDevice) -> Result<Box<dyn Recording>, String>;
+
+    /// Nom du micro écouté avec ce choix, s'il est connu (bloquant).
+    fn heard(&self, _device: &MicrophoneDevice) -> Option<String> {
+        None
+    }
 }
 
 /// Enregistrement en cours ; abandonné (micro fermé, son jeté) s'il est lâché
@@ -139,7 +150,12 @@ pub trait Recording: Send {
 pub struct SystemMicrophone;
 
 impl Microphone for SystemMicrophone {
-    fn open(&self) -> Result<Box<dyn Recording>, String> {
+    fn heard(&self, device: &MicrophoneDevice) -> Option<String> {
+        microphones::heard(device)
+    }
+
+    fn open(&self, device: &MicrophoneDevice) -> Result<Box<dyn Recording>, String> {
+        let device = device.clone();
         let buffer = Arc::new(Mutex::new(Vec::new()));
         let shared = buffer.clone();
         let (ready, opened) = mpsc::channel();
@@ -147,7 +163,7 @@ impl Microphone for SystemMicrophone {
         let thread = thread::Builder::new()
             .name("chatonlm-microphone".into())
             .spawn(move || {
-                let stream = match open_stream(shared) {
+                let stream = match open_stream(&device, shared) {
                     Ok((stream, rate)) => {
                         let _ = ready.send(Ok(rate));
                         stream
@@ -229,8 +245,12 @@ fn open_failed(error: &cpal::Error) -> String {
 }
 
 /// Ouvre et lance le flux (sur le fil du micro).
-fn open_stream(buffer: Arc<Mutex<Vec<f32>>>) -> Result<(cpal::Stream, u32), String> {
+fn open_stream(
+    device: &MicrophoneDevice,
+    buffer: Arc<Mutex<Vec<f32>>>,
+) -> Result<(cpal::Stream, u32), String> {
     open_input(
+        device,
         |rate| {
             // Au-delà, le son n'est plus gardé (l'arrêt automatique suit).
             let limit = (MAX_DURATION.as_secs() as usize + 5) * rate as usize;
@@ -245,26 +265,38 @@ fn open_stream(buffer: Arc<Mutex<Vec<f32>>>) -> Result<(cpal::Stream, u32), Stri
     )
 }
 
-/// Ouvre l'entrée par défaut dans sa configuration par défaut et la lance,
-/// sur le fil qui gardera le flux (il n'est pas `Send`). `on_data`, fabriqué
-/// par `make` d'après le débit, reçoit chaque bloc ramené en mono f32 :
+/// Ouvre `chosen` (ou l'entrée par défaut) dans sa configuration par défaut et
+/// le lance, sur le fil qui gardera le flux (il n'est pas `Send`). `on_data`,
+/// fabriqué par `make` d'après le débit, reçoit chaque bloc ramené en mono f32 :
 /// appelé par le rappel audio, il ne doit ni attendre ni calculer longtemps.
 /// Rend le flux et son débit. Partagée par la dictée et le mode vocal.
-pub(crate) fn open_input<M, D, E>(make: M, on_error: E) -> Result<(cpal::Stream, u32), String>
+pub(crate) fn open_input<M, D, E>(
+    chosen: &MicrophoneDevice,
+    make: M,
+    on_error: E,
+) -> Result<(cpal::Stream, u32), String>
 where
     M: FnOnce(u32) -> D,
     D: FnMut(&[f32]) + Send + 'static,
     E: FnMut(cpal::Error) + Send + 'static,
 {
-    let host = cpal::default_host();
-    let device = host.default_input_device().ok_or_else(no_microphone)?;
+    let device = if chosen.is_default() {
+        os::default_host()
+            .default_input_device()
+            .ok_or_else(no_microphone)?
+    } else {
+        microphones::find(chosen)?
+    };
     let supported = device
         .default_input_config()
         .map_err(|error| open_failed(&error))?;
     let format = supported.sample_format();
-    let config = supported.config();
+    let mut config = supported.config();
     let channels = usize::from(config.channels.max(1));
     let rate = config.sample_rate;
+    if !chosen.is_default() {
+        config.buffer_size = os::named_buffer(rate);
+    }
     let on_data = make(rate);
     let stream = match format {
         SampleFormat::F32 => build_input::<f32, _, _>(&device, config, channels, on_data, on_error),
@@ -419,7 +451,11 @@ pub struct WavMicrophone(pub std::ffi::OsString);
 
 #[cfg(feature = "e2e")]
 impl Microphone for WavMicrophone {
-    fn open(&self) -> Result<Box<dyn Recording>, String> {
+    fn heard(&self, device: &MicrophoneDevice) -> Option<String> {
+        microphones::heard(device)
+    }
+
+    fn open(&self, _device: &MicrophoneDevice) -> Result<Box<dyn Recording>, String> {
         if self.0 == "none" {
             return Err(no_microphone());
         }

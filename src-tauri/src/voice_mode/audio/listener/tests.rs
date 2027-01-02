@@ -385,20 +385,23 @@ impl Opened {
         let flag = dropped.clone();
         let monitor = private_monitor();
         let listener = Listener {
-            microphone: Arc::new(move |_: Thread| -> Result<Box<dyn Microphone>, String> {
-                Ok(Box::new(TestMic {
-                    chunks: chunks.lock().take().expect("opened once"),
-                    rate,
-                    dropped: flag.clone(),
-                    monitor,
-                }))
-            }),
+            microphone: Arc::new(
+                move |_: &MicrophoneDevice, _: Thread| -> Result<Box<dyn Microphone>, String> {
+                    Ok(Box::new(TestMic {
+                        chunks: chunks.lock().take().expect("opened once"),
+                        rate,
+                        dropped: flag.clone(),
+                        monitor,
+                    }))
+                },
+            ),
             detector: Arc::new(loudness),
             monitor,
         };
         let (sender, events) = mpsc::channel();
         let listening = listener
             .open(
+                &MicrophoneDevice::default(),
                 config,
                 Box::new(move |event| {
                     let _ = sender.send(event);
@@ -557,27 +560,37 @@ fn a_silent_microphone_is_lost() {
 fn opening_failures_are_reported() {
     let monitor = private_monitor();
     let refused = Listener {
-        microphone: Arc::new(|_: Thread| -> Result<Box<dyn Microphone>, String> {
-            Err("no microphone".into())
-        }),
+        microphone: Arc::new(
+            |_: &MicrophoneDevice, _: Thread| -> Result<Box<dyn Microphone>, String> {
+                Err("no microphone".into())
+            },
+        ),
         detector: Arc::new(loudness),
         monitor,
     };
-    let error = refused.open(hands_free(), Box::new(|_| {})).err().unwrap();
+    let error = refused
+        .open(&MicrophoneDevice::default(), hands_free(), Box::new(|_| {}))
+        .err()
+        .unwrap();
     assert_eq!(error, "no microphone");
     let opened = Arc::new(AtomicBool::new(false));
     let flag = opened.clone();
     let broken = Listener {
-        microphone: Arc::new(move |_: Thread| -> Result<Box<dyn Microphone>, String> {
-            flag.store(true, Ordering::Release);
-            Err("unused".into())
-        }),
+        microphone: Arc::new(
+            move |_: &MicrophoneDevice, _: Thread| -> Result<Box<dyn Microphone>, String> {
+                flag.store(true, Ordering::Release);
+                Err("unused".into())
+            },
+        ),
         detector: Arc::new(|| -> Result<Box<dyn SpeechDetector>, String> {
             Err("bad model".into())
         }),
         monitor,
     };
-    let error = broken.open(hands_free(), Box::new(|_| {})).err().unwrap();
+    let error = broken
+        .open(&MicrophoneDevice::default(), hands_free(), Box::new(|_| {}))
+        .err()
+        .unwrap();
     assert!(error.contains("bad model"), "{error}");
     // Détection d'abord : le micro n'a pas été ouvert.
     assert!(!opened.load(Ordering::Acquire));

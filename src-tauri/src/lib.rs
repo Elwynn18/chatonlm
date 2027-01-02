@@ -563,6 +563,7 @@ pub fn run() {
             commands::dictation::dictation_configure_shortcut,
             commands::dictation::dictation_copy_last,
             commands::dictation::dictation_info,
+            commands::dictation::dictation_microphones,
             commands::dictation::dictation_status,
             commands::dictation::dictation_toggle,
             commands::dictation::get_dictation_settings,

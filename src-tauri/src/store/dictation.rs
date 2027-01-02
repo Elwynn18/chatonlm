@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::dictation::languages;
+use crate::dictation::microphones::MicrophoneDevice;
 use crate::error::{AppError, AppResult};
 
 /// Longueur maximale des consignes du nettoyage (caractères).
@@ -13,6 +14,8 @@ pub const MAX_PROMPT_CHARS: usize = 4000;
 pub const MAX_DICTIONARY_WORDS: usize = 200;
 /// Longueur maximale d'un mot (ou d'une expression) du dictionnaire.
 pub const MAX_WORD_CHARS: usize = 64;
+/// Longueur maximale de l'identifiant et du nom d'un micro.
+const MAX_MICROPHONE_CHARS: usize = 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
@@ -68,6 +71,9 @@ pub struct DictationSettings {
     /// l'application au premier plan) après la copie automatique ; sans
     /// effet quand elle est coupée.
     pub auto_paste: bool,
+    /// Micro de la dictée et du mode vocal ; identifiant vide = entrée par
+    /// défaut du système.
+    pub microphone: MicrophoneDevice,
 }
 
 /// Mise à jour partielle : seuls les champs présents changent.
@@ -95,13 +101,16 @@ pub struct DictationPatch {
     pub auto_copy: Option<bool>,
     #[ts(optional)]
     pub auto_paste: Option<bool>,
+    #[ts(optional)]
+    pub microphone: Option<MicrophoneDevice>,
 }
 
 pub fn get(connection: &Connection) -> AppResult<DictationSettings> {
     let row = connection
         .query_row(
             "SELECT enabled, mode, speech_model, language, polish_model, polish_prompt,
-                    dictionary, notify_text, auto_copy, auto_paste
+                    dictionary, notify_text, auto_copy, auto_paste,
+                    microphone, microphone_name
              FROM dictation_settings WHERE id = 1",
             [],
             |row| {
@@ -116,6 +125,10 @@ pub fn get(connection: &Connection) -> AppResult<DictationSettings> {
                     row.get::<_, bool>(7)?,
                     row.get::<_, bool>(8)?,
                     row.get::<_, bool>(9)?,
+                    MicrophoneDevice {
+                        id: row.get(10)?,
+                        name: row.get(11)?,
+                    },
                 ))
             },
         )
@@ -132,6 +145,7 @@ pub fn get(connection: &Connection) -> AppResult<DictationSettings> {
         notify,
         auto_copy,
         auto_paste,
+        microphone,
     ) = row;
     // Un dictionnaire illisible (modifié à la main) ne bloque pas la dictée.
     let dictionary = serde_json::from_str(&dictionary).unwrap_or_default();
@@ -146,6 +160,7 @@ pub fn get(connection: &Connection) -> AppResult<DictationSettings> {
         notify_text: notify,
         auto_copy,
         auto_paste,
+        microphone,
     })
 }
 
@@ -213,6 +228,14 @@ pub fn update(connection: &mut Connection, patch: DictationPatch) -> AppResult<D
             "the instructions hold at most {MAX_PROMPT_CHARS} characters"
         )));
     }
+    if let Some(microphone) = &patch.microphone
+        && [&microphone.id, &microphone.name].iter().any(|value| {
+            value.chars().count() > MAX_MICROPHONE_CHARS || value.chars().any(char::is_control)
+        })
+    {
+        // i18n-ignore : valeurs choisies dans la liste de la page.
+        return Err(AppError::Invalid("invalid microphone".into()));
+    }
     let dictionary =
         match &patch.dictionary {
             Some(words) => Some(serde_json::to_string(&clean_dictionary(words)?).map_err(
@@ -265,6 +288,16 @@ pub fn update(connection: &mut Connection, patch: DictationPatch) -> AppResult<D
     }
     if let Some(auto_paste) = patch.auto_paste {
         set("auto_paste", &auto_paste)?;
+    }
+    if let Some(microphone) = &patch.microphone {
+        // Entrée par défaut : pas de nom gardé (elle change avec le système).
+        let name = if microphone.is_default() {
+            ""
+        } else {
+            &microphone.name
+        };
+        set("microphone", &microphone.id)?;
+        set("microphone_name", &name)?;
     }
     transaction.commit()?;
     get(connection)
@@ -322,6 +355,40 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    #[test]
+    fn the_microphone_is_kept_with_its_name_until_the_default_comes_back() {
+        let store = store();
+        let choose = |id: &str, name: &str| {
+            let patch = DictationPatch {
+                microphone: Some(MicrophoneDevice {
+                    id: id.into(),
+                    name: name.into(),
+                }),
+                ..Default::default()
+            };
+            store.blocking(move |connection| {
+                update(connection, patch)?;
+                Ok(get(connection)?.microphone)
+            })
+        };
+        let initial = store.blocking(|connection| get(connection)).unwrap();
+        assert!(initial.microphone.is_default());
+
+        let chosen = choose("alsa_input.usb.Mic1", "Scarlett Input 1").unwrap();
+        assert_eq!(chosen.id, "alsa_input.usb.Mic1");
+        assert_eq!(chosen.name, "Scarlett Input 1");
+        // Refusé : rien ne change.
+        assert!(choose("bad\nid", "x").is_err());
+        assert!(choose(&"x".repeat(MAX_MICROPHONE_CHARS + 1), "x").is_err());
+        let kept = store.blocking(|connection| get(connection)).unwrap();
+        assert_eq!(kept.microphone, chosen);
+
+        assert_eq!(
+            choose("", "System default").unwrap(),
+            MicrophoneDevice::default()
+        );
     }
 
     #[test]

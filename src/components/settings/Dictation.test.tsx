@@ -1190,6 +1190,69 @@ describe("Dictation without automatic copy", () => {
     ]);
   });
 
+  it("chooses the microphone; the system default is named", async () => {
+    const { simulator } = setup(ready());
+    const element = await card();
+    const select =
+      within(element).getByLabelText<HTMLSelectElement>("Microphone");
+    await waitFor(() =>
+      expect(optionTexts(select)).toEqual([
+        "System default (Scarlett 2i2 Input 2)",
+        "Scarlett 2i2 Input 1",
+        "Scarlett 2i2 Input 2",
+      ]),
+    );
+    expect(select.value).toBe("");
+    const mic1 = { id: "scarlett.mic1", name: "Scarlett 2i2 Input 1" };
+    await userEvent.selectOptions(select, mic1.id);
+    await waitFor(() => expect(select.value).toBe(mic1.id));
+    await userEvent.selectOptions(select, "");
+    await waitFor(() => expect(select.value).toBe(""));
+    expect(patches(simulator)).toEqual([
+      { microphone: mic1 },
+      { microphone: { id: "", name: "" } },
+    ]);
+  });
+
+  it("an unplugged microphone stays chosen and says so until it is back", async () => {
+    const usb = { id: "usb", name: "USB headset" };
+    const { dictation } = setup(ready({ microphone: usb }));
+    const element = await card();
+    const select =
+      within(element).getByLabelText<HTMLSelectElement>("Microphone");
+    await waitFor(() =>
+      expect(optionTexts(select)).toContain("USB headset (not connected)"),
+    );
+    expect(select.value).toBe("usb");
+    dictation.microphones = { defaultName: null, devices: [usb] };
+    await userEvent.click(
+      within(element).getByRole("button", { name: "Refresh the list" }),
+    );
+    await waitFor(() =>
+      expect(optionTexts(select)).toEqual(["System default", "USB headset"]),
+    );
+    expect(select.value).toBe("usb");
+  });
+
+  it("an unreadable list of microphones says why and keeps the default", async () => {
+    setup((context) => {
+      ready()(context);
+      context.dictation.failures.set("dictation_microphones", {
+        kind: "internal",
+        message: "Could not open the microphone: no answer",
+      });
+    });
+    const element = await card();
+    await within(element).findByText(
+      "Could not open the microphone: no answer",
+      undefined,
+      { timeout: 10_000 },
+    );
+    expect(optionTexts(within(element).getByLabelText("Microphone"))).toEqual([
+      "System default",
+    ]);
+  });
+
   it("a pasted dictation says so; a failed paste says why", async () => {
     const { dictation } = setup(ready());
     const element = await card();
@@ -1279,6 +1342,8 @@ describe("Dictation texts translated (pseudo-language)", () => {
   const DATA = [
     "Parakeet TDT 0.6B v3",
     "Whisper Tiny",
+    "Scarlett 2i2 Input 1",
+    "Scarlett 2i2 Input 2",
     "qwen3:0.6b",
     "qwen3.5:0.8b",
     "Ctrl+Alt+D",

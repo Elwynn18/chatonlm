@@ -608,7 +608,7 @@
       "title": "Speech",
       "transcription": {
         "label": "Speech recognition",
-        "description": "Voice mode uses the speech model and the language of dictation.",
+        "description": "Voice mode uses the microphone, the speech model and the language of dictation.",
         "link": "Dictation settings"
       },
       "voices": {

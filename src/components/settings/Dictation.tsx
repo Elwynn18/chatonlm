@@ -3,7 +3,8 @@
 // raccourci global : touche, changement par la boîte du bureau, ou commande
 // à lier soi-même quand le portail manque, ou, sous Windows, saisie de la
 // combinaison dans l'app : ShortcutRecorder.tsx ; bascule ou push-to-talk),
-// « Transcription » (modèle, langue, dictionnaire, copie automatique dans le
+// « Transcription » (micro, aussi celui du mode vocal : entrée par défaut du
+// système, nommée, ou un micro branché ; modèle, langue, dictionnaire, copie automatique dans le
 // presse-papiers, puis collage là où se trouve le curseur, activé par défaut
 // et grisé sans la copie), « Polish » (modèle et
 // consignes du nettoyage), « Notifications » (texte dans les notifications),
@@ -52,6 +53,7 @@ import type { DictationPatch } from "@/bindings/DictationPatch";
 import type { DictationResult } from "@/bindings/DictationResult";
 import type { DictationSettings } from "@/bindings/DictationSettings";
 import type { DictationStatus } from "@/bindings/DictationStatus";
+import type { MicrophoneDevice } from "@/bindings/MicrophoneDevice";
 import type { RuntimeProblemKind } from "@/bindings/RuntimeProblemKind";
 import type { SpeechModelInfo } from "@/bindings/SpeechModelInfo";
 import { CommandBlock } from "@/components/CommandBlock";
@@ -63,6 +65,7 @@ import {
   useDictationInfo,
   useDictationSettings,
   useDictationStatus,
+  useMicrophones,
   useSpeechModels,
 } from "@/hooks/useDictation";
 import { useModels } from "@/hooks/useModels";
@@ -166,6 +169,8 @@ export function Dictation({
     shortcutDescription: useId(),
     mode: useId(),
     modeDescription: useId(),
+    microphone: useId(),
+    microphoneDescription: useId(),
     speechModel: useId(),
     speechModelDescription: useId(),
     language: useId(),
@@ -382,6 +387,14 @@ export function Dictation({
           title={t("dictation.transcription.title")}
           titleId={ids.transcription}
         >
+          <MicrophoneRow
+            id={ids.microphone}
+            descriptionId={ids.microphoneDescription}
+            value={settings.microphone}
+            onChange={(microphone) => void save("microphone", { microphone })}
+            error={errors.microphone}
+          />
+
           <Row
             icon={SpeakerWaveIcon}
             label={
@@ -825,6 +838,99 @@ function Choice<T extends string>({
         </label>
       ))}
     </div>
+  );
+}
+
+/**
+ * Micro écouté. L'entrée par défaut est nommée : sur une carte à plusieurs
+ * entrées, ce n'est pas forcément celle où le micro est branché.
+ */
+function MicrophoneRow({
+  id,
+  descriptionId,
+  value,
+  onChange,
+  error,
+}: {
+  id: string;
+  descriptionId: string;
+  value: MicrophoneDevice;
+  onChange: (microphone: MicrophoneDevice) => void;
+  error?: string;
+}) {
+  const t = useT();
+  const microphones = useMicrophones();
+  const devices = microphones.data?.devices ?? [];
+  const defaultName = microphones.data?.defaultName;
+  const connected = devices.some((device) => device.id === value.id);
+  const chosenName = value.name || value.id;
+  return (
+    <Row
+      icon={MicrophoneIcon}
+      label={
+        <label htmlFor={id}>
+          {t("dictation.transcription.microphone.label")}
+        </label>
+      }
+      description={t("dictation.transcription.microphone.description")}
+      descriptionId={descriptionId}
+    >
+      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+        <select
+          id={id}
+          aria-describedby={descriptionId}
+          className={SELECT}
+          value={value.id}
+          onChange={(event) => {
+            const chosen = event.target.value;
+            onChange(
+              devices.find((device) => device.id === chosen) ?? {
+                id: "",
+                name: "",
+              },
+            );
+          }}
+        >
+          <option value="">
+            {defaultName
+              ? t("dictation.transcription.microphone.defaultNamed", {
+                  name: defaultName,
+                })
+              : t("dictation.transcription.microphone.default")}
+          </option>
+          {value.id !== "" && !connected && (
+            // Liste pas encore lue : rien n'est dit « non branché ».
+            <option value={value.id} disabled>
+              {microphones.data
+                ? t("dictation.transcription.microphone.notConnected", {
+                    name: chosenName,
+                  })
+                : chosenName}
+            </option>
+          )}
+          {devices.map((device) => (
+            <option key={device.id} value={device.id}>
+              {device.name}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className={SMALL_BUTTON}
+          disabled={microphones.isFetching}
+          onClick={() => void microphones.refetch()}
+        >
+          <ArrowPathIcon aria-hidden="true" className="h-4 w-4" />
+          {t("dictation.transcription.microphone.refresh")}
+        </button>
+      </div>
+      {microphones.isError && (
+        <p role="alert" className={ALERT}>
+          {errorMessage(microphones.error)}
+        </p>
+      )}
+      <RowError message={error} />
+    </Row>
   );
 }
 

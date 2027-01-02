@@ -29,6 +29,14 @@
   },
   "transcription": {
     "title": "Transcription",
+    "microphone": {
+      "label": "Microphone",
+      "description": "Le microphone qu'écoutent la dictée et le mode vocal.",
+      "default": "Par défaut du système",
+      "defaultNamed": "Par défaut du système ({name})",
+      "notConnected": "{name} (non branché)",
+      "refresh": "Actualiser la liste"
+    },
     "model": {
       "label": "Modèle de transcription",
       "description": "Transforme votre voix en texte, sur cet ordinateur.",

@@ -322,6 +322,7 @@ mod tests {
             notify_text: true,
             auto_copy: true,
             auto_paste: true,
+            microphone: Default::default(),
         }
     }
 

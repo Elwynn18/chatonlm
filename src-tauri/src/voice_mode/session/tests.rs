@@ -68,13 +68,21 @@ impl Drop for FakeListening {
 
 #[derive(Default)]
 struct FakeEar {
+    /// Micro demandé à chaque ouverture.
+    devices: Mutex<Vec<String>>,
     probes: Mutex<Vec<Arc<Probe>>>,
     /// Micro qui refuse de s'ouvrir.
     refusal: Mutex<Option<String>>,
 }
 
 impl Ear for FakeEar {
-    fn open(&self, config: ListenConfig, events: Events) -> Result<Box<dyn Listening>, String> {
+    fn open(
+        &self,
+        device: &MicrophoneDevice,
+        config: ListenConfig,
+        events: Events,
+    ) -> Result<Box<dyn Listening>, String> {
+        self.devices.lock().push(device.id.clone());
         if let Some(refusal) = self.refusal.lock().clone() {
             return Err(refusal);
         }
@@ -224,6 +232,7 @@ fn prepared() -> Prepared {
             glossary: vec!["ChatonLM".into()],
             project: Vec::new(),
         },
+        microphone: MicrophoneDevice::default(),
         settings: VoiceModeSettings::default(),
     }
 }
@@ -636,6 +645,19 @@ async fn end_turn_ends_a_phrase_in_progress_only() {
     rig.wait_phase(Hearing).await;
     rig.core.end_turn();
     assert_eq!(probe.end_turns.load(Ordering::SeqCst), 1);
+}
+
+/// Le micro des réglages de la dictée, à l'ouverture comme après une coupure.
+#[tokio::test]
+async fn the_microphone_of_the_settings_is_opened_and_reopened() {
+    let rig = rig();
+    if let Ok(prepared) = &mut *rig.host.prepared.lock() {
+        prepared.microphone.id = "input-1".into();
+    }
+    rig.started().await;
+    rig.core.mute(true).await.unwrap();
+    rig.core.mute(false).await.unwrap();
+    assert_eq!(*rig.ear.devices.lock(), ["input-1", "input-1"]);
 }
 
 #[tokio::test]
@@ -1199,6 +1221,7 @@ fn dictation(speech_model: &str, language: &str) -> DictationSettings {
         notify_text: true,
         auto_copy: true,
         auto_paste: false,
+        microphone: MicrophoneDevice::default(),
     }
 }
 

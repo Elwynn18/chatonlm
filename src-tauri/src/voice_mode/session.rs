@@ -73,6 +73,7 @@ use super::{
 use crate::chat::{ChatEngine, ChatEvent, VoiceSend};
 use crate::dictation::clipboard::BoxFuture;
 use crate::dictation::engine::{self, Engine, Hold, ModelSpec, Request};
+use crate::dictation::microphones::MicrophoneDevice;
 use crate::dictation::models::{self as speech_models, CatalogModel, SpeechEngine};
 use crate::dictation::{Dictation, languages};
 use crate::i18n::t;
@@ -263,6 +264,8 @@ pub(crate) struct Prepared {
     pub remember: bool,
     /// Langue et dictionnaire de la dictée.
     pub request: Request,
+    /// Micro de la dictée.
+    pub microphone: MicrophoneDevice,
     pub settings: VoiceModeSettings,
 }
 
@@ -441,6 +444,8 @@ struct Inner {
 struct Run {
     speech: ModelSpec,
     request: Request,
+    /// Gardé pour toute la séance (coupure du micro et pause comprises).
+    microphone: MicrophoneDevice,
     settings: VoiceModeSettings,
     /// Langue attendue de la voix : repli de la langue d'une phrase.
     expected: VoiceLanguage,
@@ -775,7 +780,9 @@ impl Core {
         engine.preload(prepared.speech.clone());
         let expected = requirements.voice_language;
         self.host.preload_voice(expected);
-        let (mic, listening) = self.listen(config(&prepared.settings)).await?;
+        let (mic, listening) = self
+            .listen(&prepared.microphone, config(&prepared.settings))
+            .await?;
 
         let mut after = After::default();
         let mut inner = self.inner.lock();
@@ -791,6 +798,7 @@ impl Core {
         inner.run = Some(Run {
             speech: prepared.speech,
             request: prepared.request,
+            microphone: prepared.microphone,
             settings: prepared.settings,
             expected,
         });
@@ -805,7 +813,11 @@ impl Core {
 
     /// Ouvre une écoute (bloquant, hors du verrou) ; ses événements sont
     /// relayés par une tâche, avec son numéro.
-    async fn listen(&self, config: ListenConfig) -> Result<(u64, Box<dyn Listening>), String> {
+    async fn listen(
+        &self,
+        device: &MicrophoneDevice,
+        config: ListenConfig,
+    ) -> Result<(u64, Box<dyn Listening>), String> {
         let mic = {
             let mut inner = self.inner.lock();
             inner.next_mic += 1;
@@ -813,7 +825,10 @@ impl Core {
         };
         let events = self.events(mic);
         let ear = self.services.ear.clone();
-        match tauri::async_runtime::spawn_blocking(move || ear.open(config, events)).await {
+        let device = device.clone();
+        let opening =
+            tauri::async_runtime::spawn_blocking(move || ear.open(&device, config, events));
+        match opening.await {
             Ok(opened) => opened.map(|listening| (mic, listening)),
             Err(error) => Err(crate::dictation::audio::could_not_open(&error)),
         }
@@ -1046,7 +1061,7 @@ impl Core {
             self.after(after);
             return Ok(());
         }
-        let (session, settings) = {
+        let (session, settings, microphone) = {
             let mut inner = self.inner.lock();
             let phase = inner.state.phase;
             if matches!(phase, Off | Starting) || !inner.state.muted {
@@ -1061,9 +1076,9 @@ impl Core {
             let Some(run) = inner.run.as_ref() else {
                 return Ok(());
             };
-            (inner.session, run.settings.clone())
+            (inner.session, run.settings.clone(), run.microphone.clone())
         };
-        let (mic, listening) = match self.listen(config(&settings)).await {
+        let (mic, listening) = match self.listen(&microphone, config(&settings)).await {
             Ok(opened) => opened,
             Err(message) => {
                 // Comme la reprise : avis, le micro reste coupé.
@@ -1148,14 +1163,19 @@ impl Core {
     }
 
     async fn resume(&self) -> Result<(), String> {
-        let (session, settings, speech) = {
+        let (session, settings, speech, microphone) = {
             let inner = self.inner.lock();
             let Some(run) = inner.run.as_ref().filter(|_| inner.state.phase == Paused) else {
                 return Ok(());
             };
-            (inner.session, run.settings.clone(), run.speech.clone())
+            (
+                inner.session,
+                run.settings.clone(),
+                run.speech.clone(),
+                run.microphone.clone(),
+            )
         };
-        let opened = self.listen(config(&settings)).await;
+        let opened = self.listen(&microphone, config(&settings)).await;
         let mut after = After::default();
         let mut inner = self.inner.lock();
         if inner.session != session || inner.state.phase != Paused {
@@ -1401,6 +1421,7 @@ pub(crate) fn gather(
             glossary: dictation.dictionary.clone(),
             project: Vec::new(),
         },
+        microphone: dictation.microphone.clone(),
         settings,
     }
 }

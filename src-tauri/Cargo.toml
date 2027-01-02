@@ -33,7 +33,8 @@ tauri-build = { version = "2.7", features = [] }
 arboard = { version = "3.6.1", default-features = false, features = ["wayland-data-control"] }
 # Images des pièces jointes envoyées au modèle (encodées en base64).
 base64 = "0.22.1"
-# Dictée : capture du micro (ALSA, donc PipeWire par pipewire-alsa).
+# Dictée : capture du micro (ALSA, donc PipeWire par pipewire-alsa ; WASAPI
+# sous Windows).
 cpal = "0.18.2"
 # Dictée : lecture des WAV (micro simulé des essais e2e, contrats). Déjà
 # dans l'arbre par transcribe-rs.
@@ -157,6 +158,9 @@ zip = { version = "9.5.0", default-features = false, features = ["deflate-flate2
 # Bureau Linux seulement (GTK, WebKitGTK, D-Bus) et limites POSIX : sans objet
 # sous Windows, dont les équivalents sont plus bas.
 [target.'cfg(target_os = "linux")'.dependencies]
+# Micro choisi dans les réglages : PipeWire et PulseAudio nomment chaque entrée
+# (ALSA ne montre que leur entrée par défaut). Client en Rust pur, sans libpulse.
+cpal = { version = "0.18.2", features = ["pulseaudio"] }
 # Limites du processus d'extraction des PDF (setrlimit, prctl).
 libc = "0.2.190"
 # Dictée : raccourci global par le portail XDG GlobalShortcuts (KDE Plasma 6,

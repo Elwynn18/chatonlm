@@ -575,6 +575,7 @@ describe("Settings tabs", () => {
       );
     expect(controls("Dictation")).toEqual(["Enable dictation", "Mode"]);
     expect(controls("Transcription")).toEqual([
+      "Microphone",
       "Speech model",
       "Language",
       "Dictionary",

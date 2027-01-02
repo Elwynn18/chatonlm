@@ -704,7 +704,12 @@ try {
       binary,
       {
         name: "dictation-silence",
-        env: { ...env, CHATONLM_E2E_MICROPHONE: SILENCE },
+        env: {
+          ...env,
+          CHATONLM_E2E_MICROPHONE: SILENCE,
+          CHATONLM_E2E_MICROPHONES:
+            "default=Card Input 2\nmic1=Card Input 1\nmic2=Card Input 2",
+        },
       },
       async (driver, app) => {
         await driver.waitFor("[data-testid=new-chat]");
@@ -756,14 +761,55 @@ try {
         await waitStatus(driver, (x) => x.phase === "recording", "écoute");
         await driver.invoke("dictation_toggle");
         s = await finished(driver);
-        assert.equal(s.lastResult.error, "No speech detected");
+        // L'entrée par défaut, nommée : la cause se voit (mauvais micro).
+        assert.equal(
+          s.lastResult.error,
+          "No speech detected by “Card Input 2”. You can choose another microphone in Settings › Dictation.",
+        );
         assert.equal(s.lastResult.text, "");
         await plain.waitFor(
           (e) =>
             e.event === "notify" &&
             e.summary === "Dictation failed" &&
-            e.body.includes("No speech detected"),
+            e.body.includes("No speech detected by “Card Input 2”"),
         );
+
+        // Un autre micro choisi dans les réglages : enregistré, puis écouté.
+        await driver.execute(
+          "history.pushState({}, '', '/settings?section=dictation'); dispatchEvent(new PopStateEvent('popstate'))",
+        );
+        const select = `[...document.querySelectorAll("[data-testid=dictation] select")]
+          .find((element) => [...element.options].some((option) => option.value === "mic1"))`;
+        await poll(
+          () =>
+            driver.execute(
+              `return [...(${select}?.options ?? [])].map((option) => option.text)`,
+            ),
+          (names) =>
+            names.join("|") ===
+            "System default (Card Input 2)|Card Input 1|Card Input 2",
+          { what: "liste des micros" },
+        );
+        await driver.execute(
+          `const element = ${select};
+           element.value = "mic1";
+           element.dispatchEvent(new Event("change", { bubbles: true }));`,
+        );
+        await poll(
+          async () =>
+            (await driver.invoke("get_dictation_settings")).microphone,
+          (microphone) =>
+            microphone.id === "mic1" && microphone.name === "Card Input 1",
+          { what: "micro enregistré" },
+        );
+        await driver.execute(`${select}.scrollIntoView({ block: "center" })`);
+        await driver.screenshot(".tools/shots/dictation-microphone.png");
+        const silent = s.lastResult.at;
+        await driver.invoke("dictation_toggle");
+        await waitStatus(driver, (x) => x.phase === "recording", "écoute");
+        await driver.invoke("dictation_toggle");
+        s = await finished(driver, silent);
+        assert.match(s.lastResult.error, /by “Card Input 1”/);
 
         // Fermer la fenêtre quitte l'app, sans notification.
         await closeWindow();

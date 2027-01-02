@@ -23,6 +23,7 @@ import {
   dictationConfigureShortcut,
   dictationCopyLast,
   dictationInfo,
+  dictationMicrophones,
   dictationStatus,
   dictationToggle,
   getDictationSettings,
@@ -39,6 +40,7 @@ import {
 
 export const dictationSettingsKey = ["dictation", "settings"] as const;
 export const dictationInfoKey = ["dictation", "info"] as const;
+export const microphonesKey = ["dictation", "microphones"] as const;
 export const dictationStatusKey = ["dictation", "status"] as const;
 export const speechModelsKey = ["speech", "models"] as const;
 export const speechDownloadsKey = ["speech", "downloads"] as const;
@@ -222,6 +224,20 @@ export function useDictationInfo() {
     queryKey: dictationInfoKey,
     queryFn: dictationInfo,
     staleTime: Infinity,
+  });
+}
+
+/**
+ * Micros branchés : relus au montage et au retour dans la fenêtre (un micro
+ * branché ou une entrée par défaut changée entre-temps), ou à la demande.
+ */
+export function useMicrophones() {
+  return useQuery({
+    queryKey: microphonesKey,
+    queryFn: dictationMicrophones,
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: true,
   });
 }
 

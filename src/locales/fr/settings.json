@@ -608,7 +608,7 @@
       "title": "Parole",
       "transcription": {
         "label": "Reconnaissance vocale",
-        "description": "Le mode vocal emploie le modèle de transcription et la langue de la dictée.",
+        "description": "Le mode vocal emploie le microphone, le modèle de transcription et la langue de la dictée.",
         "link": "Paramètres de la dictée"
       },
       "voices": {

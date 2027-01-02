@@ -467,7 +467,7 @@ function defaultSettings(selectedModel: string): Settings {
  * engine_models_dir, pick_models_folder, change_engine_models_dir
  * (src/test/engine.ts), model_import_* (src/test/modelImport.ts),
  * get_dictation_settings, update_dictation_settings,
- * dictation_info, dictation_status, dictation_toggle, dictation_cancel,
+ * dictation_info, dictation_microphones, dictation_status, dictation_toggle, dictation_cancel,
  * dictation_copy_last,
  * dictation_bind_shortcut, dictation_configure_shortcut, speech_models,
  * speech_downloads, speech_download, speech_cancel_download,

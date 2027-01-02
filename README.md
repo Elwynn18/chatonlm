@@ -63,7 +63,8 @@ Website: [chatonlm.com](https://chatonlm.com), in English, French and Spanish.
 - **Dictation**: press a global shortcut and speak in any app. Speech is
   transcribed on your computer by Parakeet (25 European languages) or Whisper
   (99 languages), optionally cleaned up by a local model, copied to the
-  clipboard and pasted where your cursor is.
+  clipboard and pasted where your cursor is. You choose the microphone, used by
+  voice mode too.
 - **Read aloud and voice mode**: answers can be read aloud by a natural voice
   (English, French or Spanish), and in [voice mode](#voice-mode) you talk
   with the model hands-free: ChatonLM transcribes what you say, sends it, reads

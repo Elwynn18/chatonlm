@@ -29,6 +29,14 @@
   },
   "transcription": {
     "title": "Transcription",
+    "microphone": {
+      "label": "Microphone",
+      "description": "The microphone that dictation and voice mode listen to.",
+      "default": "System default",
+      "defaultNamed": "System default ({name})",
+      "notConnected": "{name} (not connected)",
+      "refresh": "Refresh the list"
+    },
     "model": {
       "label": "Speech model",
       "description": "Turns your speech into text, on this computer.",

@@ -16,6 +16,7 @@
 import type { AppError } from "@/bindings/AppError";
 import type { DictationInfo } from "@/bindings/DictationInfo";
 import type { DictationLanguage } from "@/bindings/DictationLanguage";
+import type { MicrophoneList } from "@/bindings/MicrophoneList";
 import type { DictationPatch } from "@/bindings/DictationPatch";
 import type { DictationResult } from "@/bindings/DictationResult";
 import type { DictationSettings } from "@/bindings/DictationSettings";
@@ -130,6 +131,8 @@ export interface FakeDictation {
   status: DictationStatus;
   /** Catalogue, avec les modèles installés. */
   models: SpeechModelInfo[];
+  /** Micros branchés. */
+  microphones: MicrophoneList;
   /** Téléchargements, dans l'ordre de demande. */
   downloads: SpeechDownload[];
   /** Raccourci au bout de la liaison (portail qui lie Ctrl+Alt+D). */
@@ -170,7 +173,7 @@ function invalid(message: string): AppError {
   return { kind: "invalid", message };
 }
 
-/** Réglages par défaut (migrations 0006, 0007 et 0031). */
+/** Réglages par défaut (migrations 0006, 0007, 0031 et 0054). */
 export function defaultDictationSettings(): DictationSettings {
   return {
     enabled: false,
@@ -183,6 +186,7 @@ export function defaultDictationSettings(): DictationSettings {
     notifyText: true,
     autoCopy: true,
     autoPaste: true,
+    microphone: { id: "", name: "" },
   };
 }
 
@@ -220,6 +224,13 @@ export function fakeDictation(simulator: Simulator): FakeDictation {
       lastResult: null,
     },
     models: speechCatalog(),
+    microphones: {
+      defaultName: "Scarlett 2i2 Input 2",
+      devices: [
+        { id: "scarlett.mic1", name: "Scarlett 2i2 Input 1" },
+        { id: "scarlett.mic2", name: "Scarlett 2i2 Input 2" },
+      ],
+    },
     downloads: [],
     boundShortcut: { state: "bound", trigger: "Ctrl+Alt+D" },
     configurable: true,
@@ -384,6 +395,10 @@ export function fakeDictation(simulator: Simulator): FakeDictation {
   simulator.handle("dictation_info", () => {
     failure("dictation_info");
     return dictation.info;
+  });
+  simulator.handle("dictation_microphones", () => {
+    failure("dictation_microphones");
+    return dictation.microphones;
   });
   simulator.handle("dictation_status", () => {
     failure("dictation_status");

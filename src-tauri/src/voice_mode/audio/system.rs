@@ -7,6 +7,8 @@ use std::sync::Arc;
 use super::Ear;
 use super::listener::{Listener, SystemMicrophone};
 use super::vad::{Silero, SpeechDetector};
+#[cfg(feature = "e2e")]
+use crate::dictation::microphones::MicrophoneDevice;
 
 /// Écoute du système.
 pub fn system_ear() -> Arc<dyn Ear> {
@@ -15,7 +17,7 @@ pub fn system_ear() -> Arc<dyn Ear> {
         let value = value.to_string_lossy().into_owned();
         let script = Arc::new(parking_lot::Mutex::new(None));
         return Arc::new(Listener {
-            microphone: Arc::new(move |_: std::thread::Thread| {
+            microphone: Arc::new(move |_: &MicrophoneDevice, _: std::thread::Thread| {
                 super::fake_mic::open(&value, &script)
             }),
             detector: Arc::new(detector),

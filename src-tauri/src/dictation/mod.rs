@@ -33,6 +33,7 @@ pub mod downloads;
 pub mod editor;
 pub mod engine;
 pub mod languages;
+pub mod microphones;
 pub mod models;
 pub mod notify;
 pub mod onnx;
@@ -963,8 +964,9 @@ impl Core {
         engine.preload(spec.clone());
 
         let microphone = self.services.microphone.clone();
-        let recording = match tauri::async_runtime::spawn_blocking(move || microphone.open()).await
-        {
+        let device = settings.microphone.clone();
+        let opening = tauri::async_runtime::spawn_blocking(move || microphone.open(&device));
+        let recording = match opening.await {
             Ok(Ok(recording)) => recording,
             Ok(Err(error)) => return End::Failed(error),
             Err(error) => return End::Failed(audio::could_not_open(&error)),
@@ -998,7 +1000,14 @@ impl Core {
             return End::Abandoned;
         }
         if !audio::has_speech(&samples) {
-            return End::Failed(audio::no_speech());
+            // Le mauvais micro est la première cause : celui écouté est nommé.
+            let microphone = self.services.microphone.clone();
+            let device = settings.microphone.clone();
+            let heard = tauri::async_runtime::spawn_blocking(move || microphone.heard(&device));
+            return End::Failed(match heard.await {
+                Ok(Some(name)) => audio::no_speech_from(&name),
+                _ => audio::no_speech(),
+            });
         }
 
         let transcribing = editor

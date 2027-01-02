@@ -9,6 +9,7 @@ use crate::llm::testing::FakeBench;
 use super::audio::{Captured, Prerecorded, Recording};
 use super::clipboard::PasteError;
 use super::engine::Recognizer;
+use super::microphones::MicrophoneDevice;
 use super::*;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -49,6 +50,8 @@ fn speech_at(seconds: f32, rate: u32) -> Captured {
 /// Faux micro : rend `captured` à l'arrêt, ou l'erreur réglée ; compte les
 /// ouvertures et les fermetures (enregistrement fini ou lâché).
 struct FakeMicrophone {
+    /// Micro demandé à chaque ouverture.
+    devices: Mutex<Vec<String>>,
     captured: Mutex<Result<Captured, String>>,
     opens: AtomicUsize,
     closes: Arc<AtomicUsize>,
@@ -58,7 +61,12 @@ struct FakeMicrophone {
 }
 
 impl Microphone for FakeMicrophone {
-    fn open(&self) -> Result<Box<dyn Recording>, String> {
+    fn heard(&self, device: &MicrophoneDevice) -> Option<String> {
+        Some(device.name.clone()).filter(|name| !name.is_empty())
+    }
+
+    fn open(&self, device: &MicrophoneDevice) -> Result<Box<dyn Recording>, String> {
+        self.devices.lock().push(device.id.clone());
         self.opening.fetch_add(1, Ordering::SeqCst);
         let gate = self.gate.lock().take();
         if let Some(gate) = gate {
@@ -282,6 +290,7 @@ async fn rig_on(polish_model: &str, support: fn(SpeechEngine) -> Result<(), Stri
             auto_copy: true,
             // Collage essayé à part (`paste_*`).
             auto_paste: false,
+            microphone: Default::default(),
         }),
         models_dir,
         access: bench.access.clone(),
@@ -291,6 +300,7 @@ async fn rig_on(polish_model: &str, support: fn(SpeechEngine) -> Result<(), Stri
         server_gate: Mutex::new(None),
     });
     let microphone = Arc::new(FakeMicrophone {
+        devices: Mutex::new(Vec::new()),
         captured: Mutex::new(Ok(speech(1.0))),
         opens: AtomicUsize::new(0),
         closes: Arc::default(),
@@ -943,6 +953,26 @@ async fn a_short_press_is_dropped_silently() {
     assert_eq!(rig.last_result(), None);
     assert!(rig.clipboard.copied.lock().is_empty());
     assert_eq!(rig.model.transcriptions.load(Ordering::SeqCst), 0);
+}
+
+/// Le micro des réglages est celui ouvert, et celui nommé quand rien n'a été
+/// entendu.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chosen_microphone_is_opened_and_named_when_silent() {
+    let rig = rig("").await;
+    rig.host.settings.lock().microphone = MicrophoneDevice {
+        id: "input-1".into(),
+        name: "Scarlett Input 1".into(),
+    };
+    *rig.microphone.captured.lock() = Ok(Captured {
+        samples: vec![0.0; 32_000],
+        rate: 16_000,
+    });
+    rig.dictate().await;
+    assert_eq!(*rig.microphone.devices.lock(), ["input-1"]);
+    let error = rig.last_result().unwrap().error.unwrap();
+    assert_eq!(error, audio::no_speech_from("Scarlett Input 1"));
+    assert!(error.contains("“Scarlett Input 1”"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

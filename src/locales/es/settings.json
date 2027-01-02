@@ -608,7 +608,7 @@
       "title": "Voz",
       "transcription": {
         "label": "Reconocimiento de voz",
-        "description": "El modo de voz usa el modelo de transcripción y el idioma del dictado.",
+        "description": "El modo de voz usa el micrófono, el modelo de transcripción y el idioma del dictado.",
         "link": "Configuración del dictado"
       },
       "voices": {

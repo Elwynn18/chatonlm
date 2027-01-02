@@ -12,6 +12,7 @@ import type { CloseButtonStatus } from "@/bindings/CloseButtonStatus";
 import type { Compaction } from "@/bindings/Compaction";
 import type { DatabaseProblem } from "@/bindings/DatabaseProblem";
 import type { DictationInfo } from "@/bindings/DictationInfo";
+import type { MicrophoneList } from "@/bindings/MicrophoneList";
 import type { DictationPatch } from "@/bindings/DictationPatch";
 import type { DictationSettings } from "@/bindings/DictationSettings";
 import type { DictationStatus } from "@/bindings/DictationStatus";
@@ -987,6 +988,11 @@ export function updateDictationSettings(
 /** Consignes par défaut du nettoyage et langues proposées. */
 export function dictationInfo(): Promise<DictationInfo> {
   return invoke<DictationInfo>("dictation_info");
+}
+
+/** Micros branchés et nom de l'entrée par défaut, relus à chaque appel. */
+export function dictationMicrophones(): Promise<MicrophoneList> {
+  return invoke<MicrophoneList>("dictation_microphones");
 }
 
 /** Phase, raccourci, zone de notification et dernier résultat. */

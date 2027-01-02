@@ -21,6 +21,7 @@ use super::endpoint::{Endpoint, FRAME};
 use super::vad::SpeechDetector;
 use super::{Ear, Events, Gate, ListenConfig, ListenEvent, Listening, RATE};
 use crate::dictation::audio::{NoAnswer, os as host, wait_opened};
+use crate::dictation::microphones::MicrophoneDevice;
 use crate::i18n::t;
 use crate::tts::playback::{Monitor, Resampler, SampleRing};
 
@@ -57,9 +58,10 @@ pub struct Cues {
     pub output_sound: bool,
 }
 
-/// Ouvre le micro sur le fil de l'écoute (qu'il peut réveiller) ; erreur
+/// Ouvre ce micro sur le fil de l'écoute (qu'il peut réveiller) ; erreur
 /// traduite.
-pub type OpenMicrophone = dyn Fn(Thread) -> Result<Box<dyn Microphone>, String> + Send + Sync;
+pub type OpenMicrophone =
+    dyn Fn(&MicrophoneDevice, Thread) -> Result<Box<dyn Microphone>, String> + Send + Sync;
 /// Charge la détection de parole ; erreur en anglais (détail).
 pub type OpenDetector = dyn Fn() -> Result<Box<dyn SpeechDetector>, String> + Send + Sync;
 
@@ -71,7 +73,13 @@ pub struct Listener {
 }
 
 impl Ear for Listener {
-    fn open(&self, config: ListenConfig, events: Events) -> Result<Box<dyn Listening>, String> {
+    fn open(
+        &self,
+        device: &MicrophoneDevice,
+        config: ListenConfig,
+        events: Events,
+    ) -> Result<Box<dyn Listening>, String> {
+        let device = device.clone();
         let control = Arc::new(Control::default());
         let (ready, opened) = mpsc::channel();
         let (microphone, detector, monitor) =
@@ -88,7 +96,7 @@ impl Ear for Listener {
                     // Moniteur avant le micro : la référence est là dès le
                     // premier son capté.
                     let tap = monitor.subscribe();
-                    let microphone = microphone(thread::current())?;
+                    let microphone = microphone(&device, thread::current())?;
                     Ok((detectors, tap, microphone))
                 };
                 match setup() {
@@ -513,8 +521,9 @@ struct Failure {
 /// boucle de réouvertures).
 const REOPEN_SPACING: Duration = Duration::from_secs(1);
 
-/// Le micro du système (entrée par défaut de cpal).
+/// Le micro du système (celui des réglages, ou l'entrée par défaut).
 pub struct SystemMicrophone {
+    device: MicrophoneDevice,
     /// `None` le temps d'une réouverture.
     stream: Option<cpal::Stream>,
     feed: Feed,
@@ -525,11 +534,12 @@ pub struct SystemMicrophone {
 }
 
 impl SystemMicrophone {
-    pub fn open(thread: Thread) -> Result<Box<dyn Microphone>, String> {
+    pub fn open(device: &MicrophoneDevice, thread: Thread) -> Result<Box<dyn Microphone>, String> {
         let ring = Arc::new(SampleRing::new(MIC_RING));
         let failure = Arc::new(Mutex::new(None));
-        let (stream, rate) = Self::start(&ring, &failure, &thread)?;
+        let (stream, rate) = Self::start(device, &ring, &failure, &thread)?;
         Ok(Box::new(Self {
+            device: device.clone(),
             stream: Some(stream),
             feed: Feed::new(ring, rate),
             waker: thread,
@@ -538,8 +548,9 @@ impl SystemMicrophone {
         }))
     }
 
-    /// Ouvre l'entrée par défaut, qui écrit dans `ring` et réveille `thread`.
+    /// Ouvre le micro, qui écrit dans `ring` et réveille `thread`.
     fn start(
+        device: &MicrophoneDevice,
         ring: &Arc<SampleRing>,
         failure: &Arc<Mutex<Option<Failure>>>,
         thread: &Thread,
@@ -547,6 +558,7 @@ impl SystemMicrophone {
         let (writer, waker) = (ring.clone(), thread.clone());
         let (on_failure, failed_waker) = (failure.clone(), thread.clone());
         crate::dictation::audio::open_input(
+            device,
             move |rate| {
                 move |mono: &[f32]| {
                     writer.push(mono, rate);
@@ -584,7 +596,8 @@ impl SystemMicrophone {
         self.stream = None;
         self.feed.read(out);
         self.failure.lock().take();
-        let (stream, rate) = Self::start(&self.feed.ring, &self.failure, &self.waker)?;
+        let (stream, rate) =
+            Self::start(&self.device, &self.feed.ring, &self.failure, &self.waker)?;
         crate::app_log!("chatonlm: voice mode microphone reopened at {rate} Hz");
         self.stream = Some(stream);
         self.reopened = Some(Instant::now());

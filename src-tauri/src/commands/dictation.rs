@@ -3,6 +3,7 @@
 use tauri::{AppHandle, State};
 
 use crate::dictation::downloads::{SpeechDownload, SpeechDownloads};
+use crate::dictation::microphones::{self, MicrophoneList};
 use crate::dictation::models::{self, SpeechModelInfo};
 use crate::dictation::{Dictation, DictationInfo, DictationStatus};
 use crate::error::{AppError, AppResult};
@@ -47,6 +48,15 @@ pub async fn update_dictation_settings(
 #[tauri::command]
 pub async fn dictation_info() -> AppResult<DictationInfo> {
     Ok(DictationInfo::new())
+}
+
+/// Micros branchés, relus à chaque appel (le choix est un réglage).
+#[tauri::command]
+pub async fn dictation_microphones() -> AppResult<MicrophoneList> {
+    tauri::async_runtime::spawn_blocking(microphones::list)
+        .await
+        .map_err(|error| AppError::Internal(error.to_string()))?
+        .map_err(AppError::Internal)
 }
 
 #[tauri::command]

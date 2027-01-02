@@ -29,6 +29,14 @@
   },
   "transcription": {
     "title": "Transcripción",
+    "microphone": {
+      "label": "Micrófono",
+      "description": "El micrófono que escuchan el dictado y el modo de voz.",
+      "default": "Predeterminado del sistema",
+      "defaultNamed": "Predeterminado del sistema ({name})",
+      "notConnected": "{name} (no conectado)",
+      "refresh": "Actualizar la lista"
+    },
     "model": {
       "label": "Modelo de transcripción",
       "description": "Convierte tu voz en texto, en este equipo.",

@@ -746,7 +746,7 @@ fn choose_config(
 /// Ouvre et lance le flux de sortie (sur le fil de la sortie).
 fn open_stream() -> Result<(cpal::Stream, u32, Arc<Shared>), OpenError> {
     let failed = |error: &dyn std::fmt::Display| OpenError::Failed(error.to_string());
-    let host = cpal::default_host();
+    let host = crate::dictation::audio::os::default_host();
     let device = host.default_output_device().ok_or(OpenError::NoDevice)?;
     let default = device.default_output_config().ok();
     let ranges: Vec<_> = device

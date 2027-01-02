@@ -90,6 +90,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0051_workshop_folder_named.sql"),
     include_str!("../../migrations/0052_workshop_sources.sql"),
     include_str!("../../migrations/0053_model_engine.sql"),
+    include_str!("../../migrations/0054_dictation_microphone.sql"),
 ];
 
 /// Heure courante en millisecondes depuis l'époque Unix.
